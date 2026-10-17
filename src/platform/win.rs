@@ -584,7 +584,7 @@ unsafe fn change_hotkey(window: HWND, state: &mut State, value: &str) -> Result<
         HOTKEY_ID
     };
     RegisterHotKey(window, replacement_id, HOT_KEY_MODIFIERS(modifiers), key)
-        .map_err(|e| format!("Cannot register {value}: {e}"))?;
+        .map_err(|e| if e.code()==windows::core::HRESULT::from_win32(1409){format!("快捷键 {value} 已被占用，请换一组；原快捷键仍然有效")}else{format!("无法设置快捷键 {value}：{e}；原快捷键仍然有效")})?;
     if let Err(e) = UnregisterHotKey(window, state.hotkey_id) {
         let _ = UnregisterHotKey(window, replacement_id);
         return Err(error(e));

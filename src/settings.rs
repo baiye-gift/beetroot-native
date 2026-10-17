@@ -96,57 +96,7 @@ impl Settings {
     }
 }
 fn validate_hotkey(value: &str) -> Result<()> {
-    if value.len() > 128 {
-        return Err("Hotkey is too long".into());
-    }
-    let mut modifiers = 0u8;
-    let mut keys = 0;
-    for token in value.split('+').map(str::trim) {
-        let token = token.to_ascii_uppercase();
-        let modifier = match token.as_str() {
-            "CTRL" | "CONTROL" => 1,
-            "ALT" => 2,
-            "SHIFT" => 4,
-            "WIN" | "SUPER" | "META" => 8,
-            _ => 0,
-        };
-        if modifier != 0 {
-            if modifiers & modifier != 0 {
-                return Err("Duplicate hotkey modifier".into());
-            }
-            modifiers |= modifier;
-        } else {
-            let valid = (token.len() == 1 && token.as_bytes()[0].is_ascii_alphanumeric())
-                || [
-                    "BACKQUOTE",
-                    "GRAVE",
-                    "SPACE",
-                    "ENTER",
-                    "RETURN",
-                    "TAB",
-                    "ESC",
-                    "ESCAPE",
-                    "INSERT",
-                    "HOME",
-                    "END",
-                    "PAGEUP",
-                    "PAGEDOWN",
-                ]
-                .contains(&token.as_str())
-                || token
-                    .strip_prefix('F')
-                    .and_then(|n| n.parse::<u32>().ok())
-                    .is_some_and(|n| (1..=24).contains(&n));
-            if !valid {
-                return Err("Unsupported hotkey key".into());
-            }
-            keys += 1;
-        }
-    }
-    if modifiers == 0 || keys != 1 {
-        return Err("Hotkey requires modifiers and exactly one key".into());
-    }
-    Ok(())
+    crate::platform::parse_hotkey(value).map(|_| ()).map_err(Into::into)
 }
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
@@ -174,6 +124,13 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn keyboard_key_names_accepted_by_registration_can_be_saved() {
+        for hotkey in ["Ctrl+`", "Control+KeyV", "Ctrl+Digit1", "Alt+F24"] {
+            let settings=Settings{hotkey:hotkey.into(),..Settings::default()};
+            assert!(settings.validate().is_ok(), "cannot save keyboard key name {hotkey}");
+        }
+    }
     #[test]
     fn settings_persist_and_bad_updates_preserve_last_good_file() {
         let d = tempfile::tempdir().unwrap();

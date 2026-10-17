@@ -506,6 +506,7 @@ fn apply_theme(ui: &NativeWindow, app: &App) {
     ui.set_font_px(app.settings.font_size);
 }
 fn save_settings(ui: &NativeWindow, app: &mut App) {
+    ui.set_recording_hotkey(false);
     if !mutation(ui, app) {
         return;
     }
@@ -588,6 +589,13 @@ fn handle_event(ui: &NativeWindow, app: &Rc<RefCell<App>>, event: Event) {
     let mut app = app.borrow_mut();
     match event {
         Event::Toggle { target } => {
+            if ui.get_modal()==2 && ui.get_recording_hotkey() && platform::foreground()==hwnd(ui) {
+                // Windows consumes the already-registered chord before Slint sees its main key.
+                ui.set_setting_hotkey(app.settings.hotkey.clone().into());
+                ui.set_recording_hotkey(false);
+                ui.set_error("".into());
+                return;
+            }
             if ui.get_window_active() && platform::foreground() == hwnd(ui) {
                 hide(ui, &mut app);
             } else {
@@ -905,6 +913,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     apply_theme(&ui, &app.borrow());
+    {
+        let weak=ui.as_weak();
+        ui.on_hotkey_started(move||{if let Some(ui)=weak.upgrade(){ui.set_error("".into());}});
+        let weak=ui.as_weak();
+        ui.on_hotkey_key(move|text,ctrl,alt,shift,meta|{
+            if let Some(ui)=weak.upgrade(){
+                match platform::record_hotkey(&text,ctrl,alt,shift,meta){
+                    Ok(Some(value))=>{ui.set_setting_hotkey(value.into());ui.set_recording_hotkey(false);ui.set_error("".into());}
+                    Ok(None)=>{},
+                    Err(e)=>ui.set_error(e.into()),
+                }
+            }
+        });
+    }
     reload(&ui, &mut app.borrow_mut(), true);
     if !smoke {
         let weak = ui.as_weak();
@@ -1390,6 +1412,44 @@ fn run_ui_checks(ui:&NativeWindow,profile:&Path)->Result<(),String> {
     click(725.,538.);
     if ui.get_modal()!=2 {return Err("Settings did not open on first click".into());}
     println!("UI PASS settings on first pointer click");
+    click(300.,100.);
+    ui.window().dispatch_event(WindowEvent::KeyPressed{text:slint::platform::Key::Control.into()});
+    ui.window().dispatch_event(WindowEvent::KeyPressed{text:slint::platform::Key::Alt.into()});
+    ui.window().dispatch_event(WindowEvent::KeyPressed{text:"v".into()});
+    ui.window().dispatch_event(WindowEvent::KeyReleased{text:"v".into()});
+    ui.window().dispatch_event(WindowEvent::KeyReleased{text:slint::platform::Key::Alt.into()});
+    ui.window().dispatch_event(WindowEvent::KeyReleased{text:slint::platform::Key::Control.into()});
+    if ui.get_setting_hotkey()!="Ctrl+Alt+V" {return Err("Keyboard chord was handled as text/paste instead of recording a shortcut".into());}
+    if ui.get_recording_hotkey() || ui.get_modal()!=2{return Err("Recording did not finish inside settings".into());}
+    println!("UI PASS hotkey records Ctrl+Alt+V from keyboard events");
+    click(300.,100.);
+    ui.window().dispatch_event(WindowEvent::KeyPressed{text:slint::platform::Key::Shift.into()});
+    ui.window().dispatch_event(WindowEvent::KeyReleased{text:slint::platform::Key::Shift.into()});
+    if !ui.get_recording_hotkey() || ui.get_setting_hotkey()!="Ctrl+Alt+V"{return Err("A modifier-only press changed the saved chord".into());}
+    ui.window().dispatch_event(WindowEvent::KeyPressed{text:slint::platform::Key::Escape.into()});
+    ui.window().dispatch_event(WindowEvent::KeyReleased{text:slint::platform::Key::Escape.into()});
+    if ui.get_recording_hotkey() || ui.get_modal()!=2 || ui.get_setting_hotkey()!="Ctrl+Alt+V"{return Err("Esc did not cancel recording without closing settings".into());}
+    click(300.,100.);
+    ui.window().dispatch_event(WindowEvent::KeyPressed{text:"z".into()});
+    ui.window().dispatch_event(WindowEvent::KeyReleased{text:"z".into()});
+    if ui.get_error().is_empty() || !ui.get_recording_hotkey() || ui.get_setting_hotkey()!="Ctrl+Alt+V"{return Err("Plain typing was accepted as a global shortcut".into());}
+    ui.window().dispatch_event(WindowEvent::KeyPressed{text:slint::platform::Key::Escape.into()});
+    ui.window().dispatch_event(WindowEvent::KeyReleased{text:slint::platform::Key::Escape.into()});
+    click(300.,100.);
+    ui.window().dispatch_event(WindowEvent::KeyPressed{text:slint::platform::Key::Control.into()});
+    ui.window().dispatch_event(WindowEvent::KeyPressed{text:slint::platform::Key::Shift.into()});
+    ui.window().dispatch_event(WindowEvent::KeyPressed{text:"~".into()});
+    ui.window().dispatch_event(WindowEvent::KeyReleased{text:"~".into()});
+    ui.window().dispatch_event(WindowEvent::KeyReleased{text:slint::platform::Key::Shift.into()});
+    ui.window().dispatch_event(WindowEvent::KeyReleased{text:slint::platform::Key::Control.into()});
+    if ui.get_setting_hotkey()!="Ctrl+Shift+Backquote"{return Err("Shifted backquote was not normalized".into());}
+    let snapshot=ui.window().take_snapshot().map_err(|e|e.to_string())?;
+    image::save_buffer(profile.join("hotkey-settings.png"),snapshot.as_bytes(),snapshot.width(),snapshot.height(),image::ColorType::Rgba8).map_err(|e|e.to_string())?;
+    click(380.,506.);
+    if ui.get_modal()!=0 || Settings::load(profile).map_err(|e|e.to_string())?.hotkey!="Ctrl+Shift+Backquote"{return Err("Recorded shortcut was not saved to settings".into());}
+    println!("UI PASS modifier-only wait, Esc cancel, plain-key rejection and recorded backquote persistence");
+    click(725.,538.);
+    if ui.get_modal()!=2 || ui.get_setting_hotkey()!="Ctrl+Shift+Backquote"{return Err("Settings did not reload the recorded shortcut".into());}
     click(708.,52.);
     if ui.get_modal()!=0 {return Err("Modal close button did not close on first click".into());}
     println!("UI PASS modal close on first pointer click");

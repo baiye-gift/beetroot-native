@@ -57,7 +57,8 @@ fn paste_allowed(target: isize, current: isize, alive: bool, held: bool) -> bool
     target != 0 && target == current && alive && !held
 }
 
-fn parse_hotkey(value: &str) -> Result<(u32, u32), String> {
+pub(crate) fn parse_hotkey(value: &str) -> Result<(u32, u32), String> {
+    if value.len()>128 {return Err("快捷键过长，请重新录入".into());}
     let mut modifiers = 0;
     let mut key = None;
     for token in value.split('+').map(str::trim) {
@@ -71,7 +72,7 @@ fn parse_hotkey(value: &str) -> Result<(u32, u32), String> {
         };
         if modifier != 0 {
             if modifiers & modifier != 0 {
-                return Err("Duplicate hotkey modifier".into());
+                return Err("快捷键包含重复的修饰键，请重新录入".into());
             }
             modifiers |= modifier;
         } else {
@@ -86,6 +87,22 @@ fn parse_hotkey(value: &str) -> Result<(u32, u32), String> {
                 "END" => 0x23,
                 "PAGEUP" => 0x21,
                 "PAGEDOWN" => 0x22,
+                "BACKSPACE" => 8,
+                "DELETE" => 0x2e,
+                "LEFT" => 0x25,
+                "UP" => 0x26,
+                "RIGHT" => 0x27,
+                "DOWN" => 0x28,
+                "PLUS" => 0xbb,
+                "MINUS" => 0xbd,
+                "COMMA" => 0xbc,
+                "PERIOD" => 0xbe,
+                "SLASH" => 0xbf,
+                "BACKSLASH" => 0xdc,
+                "SEMICOLON" => 0xba,
+                "QUOTE" => 0xde,
+                "BRACKETLEFT" => 0xdb,
+                "BRACKETRIGHT" => 0xdd,
                 t if t.len() == 1 && t.as_bytes()[0].is_ascii_alphanumeric() => {
                     t.as_bytes()[0] as u32
                 }
@@ -103,18 +120,41 @@ fn parse_hotkey(value: &str) -> Result<(u32, u32), String> {
                     .ok()
                     .filter(|n| (1..=24).contains(n))
                     .map(|n| 0x6f + n)
-                    .ok_or("Invalid function key")?,
-                _ => return Err(format!("Unsupported hotkey key: {token}")),
+                    .ok_or("仅支持 F1 到 F24 功能键")?,
+                _ => return Err("此快捷键包含不支持的按键，请重新录入".into()),
             };
             if key.replace(vk).is_some() {
-                return Err("Hotkey must contain exactly one key".into());
+                return Err("请使用修饰键加一个主键".into());
             }
         }
     }
     if modifiers == 0 {
-        return Err("Hotkey requires Ctrl, Alt, Shift or Win".into());
+        return Err("请同时按住 Ctrl、Alt、Shift 或 Win 中的至少一个键".into());
     }
-    Ok((modifiers | 0x4000, key.ok_or("Hotkey requires a key")?))
+    Ok((modifiers | 0x4000, key.ok_or("请再按一个字母、数字或功能键")?))
+}
+
+/// Translate a focused recorder's Slint key event to the native hotkey syntax.
+pub fn record_hotkey(text:&str,control:bool,alt:bool,shift:bool,meta:bool)->Result<Option<String>,String>{
+    use slint::platform::Key;
+    let mut chars=text.chars();
+    let Some(c)=chars.next() else{return Ok(None)};
+    if chars.next().is_some(){return Err("请使用单个按键作为快捷键主键".into());}
+    if [Key::Control,Key::ControlR,Key::Alt,Key::AltGr,Key::Shift,Key::ShiftR,Key::Meta,Key::MetaR].iter().any(|key|c==char::from(*key)){return Ok(None);}
+    let named=[(Key::Space,"Space"),(Key::Return,"Enter"),(Key::Tab,"Tab"),(Key::Escape,"Escape"),(Key::Backspace,"Backspace"),(Key::Delete,"Delete"),(Key::Insert,"Insert"),(Key::Home,"Home"),(Key::End,"End"),(Key::PageUp,"PageUp"),(Key::PageDown,"PageDown"),(Key::LeftArrow,"Left"),(Key::RightArrow,"Right"),(Key::UpArrow,"Up"),(Key::DownArrow,"Down")];
+    let key=if let Some((_,name))=named.iter().find(|(key,_)|c==char::from(*key)){name.to_string()}
+    else if c>=char::from(Key::F1)&&c<=char::from(Key::F24){format!("F{}",u32::from(c)-u32::from(char::from(Key::F1))+1)}
+    else if c.is_ascii_alphanumeric(){c.to_ascii_uppercase().to_string()}
+    else {match c {
+        '`'|'~'=>"Backquote",'='|'+'=>"Plus",'-'|'_'=>"Minus",','|'<'=>"Comma",'.'|'>'=>"Period",'/'|'?'=>"Slash",'\\'|'|'=>"Backslash",';'|':'=>"Semicolon",'\''|'"'=>"Quote",'['|'{'=>"BracketLeft",']'|'}'=>"BracketRight",
+        '!'=>"1",'@'=>"2",'#'=>"3",'$'=>"4",'%'=>"5",'^'=>"6",'&'=>"7",'*'=>"8",'('=>"9",')'=>"0",
+        _=>return Err("暂不支持此按键，请换用字母、数字或功能键".into()),
+    }.into()};
+    let mut parts=Vec::with_capacity(5);
+    if control{parts.push("Ctrl");}if alt{parts.push("Alt");}if shift{parts.push("Shift");}if meta{parts.push("Win");}parts.push(&key);
+    let value=parts.join("+");
+    parse_hotkey(&value)?;
+    Ok(Some(value))
 }
 
 fn cf_html(fragment: &str) -> Vec<u8> {
@@ -150,6 +190,26 @@ pub use win::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn keyboard_recording_normalizes_letters_and_modified_symbol_keys(){
+        assert_eq!(record_hotkey("v",true,true,false,false).unwrap(),Some("Ctrl+Alt+V".into()));
+        assert_eq!(record_hotkey("~",true,false,true,false).unwrap(),Some("Ctrl+Shift+Backquote".into()));
+        assert_eq!(record_hotkey("+",true,false,true,false).unwrap(),Some("Ctrl+Shift+Plus".into()));
+        assert_eq!(record_hotkey("!",true,false,true,false).unwrap(),Some("Ctrl+Shift+1".into()));
+    }
+    #[test]
+    fn keyboard_recording_waits_for_main_key_and_rejects_plain_typing(){
+        assert_eq!(record_hotkey(&slint::SharedString::from(slint::platform::Key::Control),true,false,false,false).unwrap(),None);
+        assert!(record_hotkey("v",false,false,false,false).is_err());
+        assert!(record_hotkey("汉",true,false,false,false).is_err());
+    }
+    #[test]
+    fn keyboard_recording_supports_named_keys_and_matches_registration(){
+        for (key,want,vk) in [(slint::platform::Key::F12,"Alt+F12",0x7b),(slint::platform::Key::Delete,"Alt+Delete",0x2e),(slint::platform::Key::UpArrow,"Alt+Up",0x26)]{
+            let recorded=record_hotkey(&slint::SharedString::from(key),false,true,false,false).unwrap().unwrap();
+            assert_eq!(recorded,want);assert_eq!(parse_hotkey(&recorded).unwrap(),(0x4001,vk));
+        }
+    }
     #[test]
     fn repeated_clipboard_notifications_are_consumed_once_even_across_wrap() {
         let mut last=41;

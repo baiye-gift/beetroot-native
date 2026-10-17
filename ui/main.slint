@@ -50,6 +50,41 @@ component Action inherits Rectangle {
     }
 }
 component Label inherits Text { color: Theme.muted; vertical-alignment: center; }
+component HotkeyInput inherits Rectangle {
+    in property <string> value;
+    in property <bool> enabled: true;
+    in-out property <bool> recording;
+    callback started;
+    callback record-key(string,bool,bool,bool,bool);
+    min-width: 240px; height: 32px; border-radius: 4px;
+    background: Theme.hover;
+    border-width: 1px;
+    border-color: recording ? Theme.accent : scope.has-focus ? Theme.foreground : Theme.border;
+    accessible-role: button; accessible-label: "呼出快捷键："+value+"。按回车开始录入，Esc 取消";
+    accessible-enabled: enabled;
+    accessible-action-default => {if root.enabled {scope.focus();root.recording=true;root.started();}}
+    Text {x:10px;width:parent.width - 180px;height:parent.height;vertical-alignment:center;color:Theme.foreground;overflow:elide;text:root.recording?"请按组合键…":root.value;}
+    Text {x:parent.width - 172px;width:162px;height:parent.height;vertical-alignment:center;horizontal-alignment:right;color:Theme.muted;font-size:11px;text:root.recording?"Esc 取消 · Tab 移开":"点击录入";}
+    forward-focus: scope;
+    scope := FocusScope {
+        enabled: root.enabled;
+        changed has-focus => {if !self.has-focus {root.recording=false;}}
+        TouchArea {enabled:root.enabled;mouse-cursor:pointer;clicked=>{Theme.keyboard-navigation=false;scope.focus();root.recording=true;root.started();}}
+        key-pressed(e) => {
+            Theme.keyboard-navigation=true;
+            if !root.recording {
+                if e.text==Key.Return || e.text==" " {root.recording=true;root.started();return accept;}
+                if e.text==Key.Tab || e.text==Key.Backtab || e.text==Key.Escape {return reject;}
+                return accept;
+            }
+            if e.text==Key.Escape && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && !e.modifiers.meta {root.recording=false;return accept;}
+            if (e.text==Key.Tab || e.text==Key.Backtab) && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta {root.recording=false;return reject;}
+            root.record-key(e.text,e.modifiers.control,e.modifiers.alt,e.modifiers.shift,e.modifiers.meta);
+            return accept;
+        }
+        key-released(e) => {if root.recording {return accept;}return reject;}
+    }
+}
 export component NativeWindow inherits Window {
     title: "Beetroot Native";
     icon: @image-url("icons/app.png");
@@ -88,6 +123,7 @@ export component NativeWindow inherits Window {
     in-out property <string> note-draft;
     in property <string> delete-message;
     in-out property <string> setting-hotkey;
+    in-out property <bool> recording-hotkey;
     in-out property <int> setting-history: 500;
     in-out property <int> setting-days;
     in-out property <int> setting-font: 13;
@@ -120,6 +156,8 @@ export component NativeWindow inherits Window {
     callback pause-toggle;
     callback settings-request;
     callback settings-save;
+    callback hotkey-started;
+    callback hotkey-key(string,bool,bool,bool,bool);
     callback data-action(string);
     callback ocr-request;
     callback tool-apply(int);
@@ -134,6 +172,7 @@ export component NativeWindow inherits Window {
     public function prepare-hide() { park.focus(); }
     public function prepare-show() { search.focus(); }
     changed modal => {
+        if root.modal!=2 {root.recording-hotkey=false;}
         Theme.blocked = root.modal != 0 || !root.window-active;
         if root.modal == 0 { search.focus(); }
 
@@ -141,6 +180,7 @@ export component NativeWindow inherits Window {
         else { modal-keys.focus(); }
     }
     changed window-active => {
+        if !root.window-active {root.recording-hotkey=false;}
         Theme.blocked = root.modal != 0 || !root.window-active;
         if !root.window-active { park.focus(); }
     }
@@ -288,7 +328,7 @@ export component NativeWindow inherits Window {
                     if root.modal==2: ScrollView {
                         VerticalLayout {
                             spacing:12px;
-                            HorizontalLayout {Label {width:112px;text:"呼出快捷键";}hotkey-edit:=LineEdit {text<=>root.setting-hotkey;placeholder-text:"Ctrl+Backquote";}}
+                            HorizontalLayout {Label {width:112px;text:"呼出快捷键";}HotkeyInput {value:root.setting-hotkey;recording<=>root.recording-hotkey;enabled:root.window-active;started=>{root.hotkey-started();}record-key(text,ctrl,alt,shift,meta)=>{root.hotkey-key(text,ctrl,alt,shift,meta);}}}
                             HorizontalLayout {Label {width:112px;text:"历史保留条数";}SpinBox {value<=>root.setting-history;minimum:1;maximum:100000;}}
                             HorizontalLayout {Label {width:112px;text:"自动清理天数";}SpinBox {value<=>root.setting-days;minimum:0;maximum:36500;}Label {text:"0 为关闭，收藏保留";}}
                             HorizontalLayout {Label {width:112px;text:"外观主题";}ComboBox {model:root.theme-names;current-index<=>root.setting-theme;}}
@@ -319,7 +359,7 @@ export component NativeWindow inherits Window {
                     }
                     if root.modal==5: VerticalLayout {
                         spacing:12px;
-                        Text {text:"Beetroot Native 0.2.1";color:Theme.foreground;font-size:20px;}
+                        Text {text:"Beetroot Native 0.2.2";color:Theme.foreground;font-size:20px;}
                         Text {text:"本地剪贴板历史 · Rust 原生界面\n文本与图片、收藏备注、快捷键和托盘\n不含 AI、云同步或 WebView。";color:Theme.muted;wrap:word-wrap;}
                         AboutSlint {}
                         Button {text:"退出程序";clicked=>{root.quit-app();}}
