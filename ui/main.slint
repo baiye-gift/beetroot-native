@@ -127,8 +127,8 @@ export component NativeWindow inherits Window {
     changed modal => {
         Theme.blocked = root.modal != 0 || !root.window-active;
         if root.modal == 0 { search.focus(); }
-        
-        
+
+
         else { modal-keys.focus(); }
     }
     changed window-active => {
@@ -318,7 +318,3 @@ export component NativeWindow inherits Window {
         }
     }
 }
-
-
-
-

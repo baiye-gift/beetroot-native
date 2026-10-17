@@ -1240,4 +1240,3 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     ACTIVE.with(|slot| slot.borrow_mut().take());
     Ok(())
 }
-
