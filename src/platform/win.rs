@@ -644,6 +644,52 @@ pub fn configure_window(window: isize, always_on_top: bool) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
     }
+    round_window(window);
+}
+pub fn round_window(window:isize){
+    use windows::Win32::{Graphics::{Dwm::*,Gdi::*},UI::HiDpi::GetDpiForWindow};
+    unsafe{
+        if !belongs_to_self(window){return;}
+        let preference=DWMWCP_ROUND;
+        let _=DwmSetWindowAttribute(hwnd(window),DWMWA_WINDOW_CORNER_PREFERENCE,(&preference as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),std::mem::size_of_val(&preference) as u32);
+        // Frameless software-rendered windows may have no DWM frame to round.
+        // A native region guarantees the shape and is refreshed only on resize/show.
+        if IsZoomed(hwnd(window)).as_bool(){SetWindowRgn(hwnd(window),HRGN::default(),true);return;}
+        let mut rect=RECT::default();if GetWindowRect(hwnd(window),&mut rect).is_err(){return;}
+        let (width,height)=(rect.right-rect.left,rect.bottom-rect.top);if width<=0||height<=0{return;}
+        let dpi=GetDpiForWindow(hwnd(window)).max(96);
+        let diameter=(24*dpi/96) as i32;
+        let region=CreateRoundRectRgn(0,0,width+1,height+1,diameter,diameter);
+        if !region.is_invalid() && SetWindowRgn(hwnd(window),region,true)==0 {let _=DeleteObject(region);}
+    }
+}
+pub fn wait_for_parent(process:u32)->Result<(),String>{
+    use windows::Win32::System::Threading::{PROCESS_SYNCHRONIZE,WaitForSingleObject};
+    unsafe{
+        let handle=match OpenProcess(PROCESS_SYNCHRONIZE,false,process){Ok(handle)=>handle,Err(e) if e.code()==windows::core::HRESULT::from_win32(87)=>return Ok(()),Err(e)=>return Err(error(e))};
+        let result=WaitForSingleObject(handle,15000);let _=CloseHandle(handle);
+        if result!=WAIT_OBJECT_0{return Err("原进程尚未退出，未打开第二个配置实例".into());}
+        Ok(())
+    }
+}
+pub fn pick_folder_owned(title:&str,owner:isize)->Result<Option<PathBuf>,String>{
+    use windows::Win32::System::Com::*;
+    unsafe{
+        if !belongs_to_self(owner) || !IsWindow(hwnd(owner)).as_bool(){return Err("目录选择器没有有效的所属窗口".into());}
+        CoInitializeEx(None,COINIT_APARTMENTTHREADED).ok().map_err(error)?;
+        let result=(||{
+            let dialog:IFileOpenDialog=CoCreateInstance(&FileOpenDialog,None,CLSCTX_INPROC_SERVER).map_err(error)?;
+            let options=dialog.GetOptions().map_err(error)?;
+            dialog.SetOptions(options|FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST|FOS_NOCHANGEDIR|FOS_DONTADDTORECENT).map_err(error)?;
+            let title=wide(title);dialog.SetTitle(PCWSTR(title.as_ptr())).map_err(error)?;
+            if let Err(e)=dialog.Show(hwnd(owner)){if e.code()==windows::core::HRESULT::from_win32(1223){return Ok(None);}return Err(error(e));}
+            let item=dialog.GetResult().map_err(error)?;
+            let name=item.GetDisplayName(SIGDN_FILESYSPATH).map_err(error)?;
+            let value=name.to_string().map_err(error);CoTaskMemFree(Some(name.0.cast()));
+            value.map(|value|Some(PathBuf::from(value)))
+        })();
+        CoUninitialize();result
+    }
 }
 unsafe fn belongs_to_self(window: isize) -> bool {
     let mut pid = 0;

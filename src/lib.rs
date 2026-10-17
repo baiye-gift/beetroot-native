@@ -8,3 +8,4 @@ pub mod text_tools;
 pub mod view_model;
 pub mod interaction;
 pub mod thumbnails;
+pub mod profile_location;

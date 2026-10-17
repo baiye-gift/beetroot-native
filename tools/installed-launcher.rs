@@ -3,7 +3,7 @@
 // path and forward launches to this explicitly installed native replacement.
 fn main() {
     let _ = std::process::Command::new(
-        r"D:\APP\BeetrootNative\0.2.2\beetroot-native.exe",
+        r"D:\APP\BeetrootNative\0.2.3\beetroot-native.exe",
     )
     .args(std::env::args_os().skip(1))
     .spawn();

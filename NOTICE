@@ -9,6 +9,6 @@ Third-party components retain their respective copyright and license notices.
 See THIRD_PARTY_LICENSES.txt, dependency-notices.json and the accompanying
 component license files in the binary distribution.
 
-Beetroot Native 0.2.2 is a local Rust/Slint customization, not an official
+Beetroot Native 0.2.3 is a local Rust/Slint customization, not an official
 upstream release. The upstream search algorithm, theme data and icons retain
 their original attribution. Native Windows integration and storage are separate.

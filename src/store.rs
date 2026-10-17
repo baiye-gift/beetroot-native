@@ -227,6 +227,10 @@ impl Store {
             std::process::id()
         ));
         std::fs::create_dir(&path)?;
+        self.snapshot_into(&path)?;
+        Ok(path)
+    }
+    fn snapshot_into(&self,path:&Path)->Result<()> {
         let mut destination = Connection::open(path.join("clipboard.db"))?;
         rusqlite::backup::Backup::new(&self.connection, &mut destination)?.run_to_completion(
             128,
@@ -243,7 +247,9 @@ impl Store {
                 let original = self.owned_image(Path::new(&original))?;
                 let name = original.file_name().ok_or("Image has no filename")?;
                 let copied = path.join("images").join(name);
-                std::fs::copy(original, &copied)?;
+                let bytes=read_bounded(&original,PNG_LIMIT as u64)?;
+                validate_png(&bytes)?;
+                std::fs::write(&copied,bytes)?;
                 transaction.execute(
                     "UPDATE clipboard_items SET image_path=?1 WHERE id=?2",
                     params![copied.to_string_lossy().as_ref(), item.id],
@@ -256,7 +262,35 @@ impl Store {
         if self.root.join("settings.json").exists() {
             std::fs::copy(self.root.join("settings.json"), path.join("settings.json"))?;
         }
-        Ok(path)
+        Ok(())
+    }
+    pub fn copy_profile_to(&self,target:&Path)->Result<PathBuf>{
+        if !target.is_absolute() || !target.is_dir(){return Err("请选择已创建的本地空文件夹".into());}
+        let target=target.canonicalize()?;
+        #[cfg(windows)]
+        if let Some(std::path::Component::Prefix(prefix))=target.components().next(){
+            use std::path::Prefix;
+            match prefix.kind(){
+                Prefix::UNC(_,_)|Prefix::VerbatimUNC(_,_)=>return Err("请选择本地磁盘上的空文件夹".into()),
+                Prefix::Disk(drive)|Prefix::VerbatimDisk(drive)=>{
+                    let root=[u16::from(drive),':' as u16,'\\' as u16,0];
+                    if unsafe{windows::Win32::Storage::FileSystem::GetDriveTypeW(windows::core::PCWSTR(root.as_ptr()))}==4{return Err("请使用本地磁盘，不支持网络映射目录".into());}
+                },
+                _=>{},
+            }
+        }
+        if target.starts_with(&self.root) || self.root.starts_with(&target){return Err("新目录不能位于当前数据目录内，也不能包含当前目录".into());}
+        if std::fs::read_dir(&target)?.next().is_some(){return Err("目标目录不是空文件夹，请换一个空目录".into());}
+        crate::settings::Settings::load(&self.root)?;
+        self.snapshot_into(&target)?;
+        let copied=Store::open(&target)?;
+        let rows=copied.all()?;
+        if rows.len()!=self.all()?.len(){return Err("迁移后的记录数不一致，原目录继续保留".into());}
+        let integrity:String=copied.connection.query_row("PRAGMA quick_check",[],|r|r.get(0))?;
+        if integrity!="ok"{return Err("新数据库验证失败，原目录继续保留".into());}
+        for item in rows {if let Some(path)=item.image_path {copied.owned_image(Path::new(&path))?;}}
+        crate::settings::Settings::load(&target)?;
+        Ok(target)
     }
     pub fn export_json(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
@@ -473,9 +507,10 @@ impl Store {
     }
 }
 pub fn default_profile() -> Result<PathBuf> {
-    Ok(dirs_next::data_local_dir()
+    let original=dirs_next::data_local_dir()
         .ok_or("No local data directory")?
-        .join("BeetrootNative"))
+        .join("BeetrootNative");
+    crate::profile_location::read(&crate::profile_location::pointer_file()?,&original)
 }
 fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
@@ -604,6 +639,22 @@ fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn relocation_copy_preserves_notes_favorites_images_settings_and_source(){
+        let d=tempfile::tempdir().unwrap();let source=d.path().join("source");let target=d.path().join("target");std::fs::create_dir(&target).unwrap();
+        let mut store=Store::open(&source).unwrap();let id=store.insert(&text("move fixture")).unwrap();store.toggle_star(id).unwrap();store.set_note(id,"keep note").unwrap();store.insert(&image()).unwrap();
+        let prefs=crate::settings::Settings{hotkey:"Ctrl+Alt+V".into(),..Default::default()};prefs.save(&source).unwrap();let original=store.all().unwrap();
+        let copied=store.copy_profile_to(&target).unwrap();let destination=Store::open(&copied).unwrap();let rows=destination.all().unwrap();
+        assert_eq!(rows.len(),2);assert!(rows.iter().any(|row|row.id==id&&row.starred&&row.note.as_deref()==Some("keep note")));
+        let image=rows.iter().find(|row|row.content_type=="image").unwrap();let image_path=Path::new(image.image_path.as_ref().unwrap());assert!(image_path.starts_with(&copied));assert_eq!(std::fs::read(image_path).unwrap(),png());
+        assert_eq!(crate::settings::Settings::load(&copied).unwrap(),prefs);assert_eq!(serde_json::to_value(store.all().unwrap()).unwrap(),serde_json::to_value(original).unwrap());
+    }
+    #[test]
+    fn relocation_refuses_nonempty_and_nested_targets_without_overwriting(){
+        let d=tempfile::tempdir().unwrap();let mut store=Store::open(&d.path().join("source")).unwrap();store.insert(&text("keep")).unwrap();let target=d.path().join("target");std::fs::create_dir(&target).unwrap();std::fs::write(target.join("unrelated.txt"),b"untouched").unwrap();
+        assert!(store.copy_profile_to(&target).is_err());assert_eq!(std::fs::read(target.join("unrelated.txt")).unwrap(),b"untouched");
+        let nested=store.root().join("nested");std::fs::create_dir(&nested).unwrap();assert!(store.copy_profile_to(&nested).is_err());assert!(std::fs::read_dir(nested).unwrap().next().is_none());assert_eq!(store.all().unwrap().len(),1);
+    }
     fn text(s: &str) -> Capture {
         Capture {
             content: ClipboardContent::Text {

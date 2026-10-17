@@ -27,6 +27,7 @@ enum Job {
     Prune,
     Barrier(mpsc::SyncSender<()>),
 }
+enum DataOutcome { Message(String), Relocated(PathBuf) }
 struct ThumbJob {id:i64,path:PathBuf,root:PathBuf,generation:u64}
 struct App {
     store: Store,
@@ -431,6 +432,7 @@ fn pause(ui: &NativeWindow, app: &mut App, value: bool) {
     );
 }
 fn settings_ui(ui: &NativeWindow, app: &mut App) {
+    ui.set_settings_page(0);
     close_modal(ui, app);
     ui.set_setting_hotkey(app.settings.hotkey.clone().into());
     ui.set_setting_history(app.settings.max_history as i32);
@@ -635,11 +637,13 @@ fn data_action(ui: &NativeWindow, app: &Rc<RefCell<App>>, action: String) {
         fail(ui, "请等待当前操作完成");
         return;
     }
+    if action=="relocate" && !ui.get_can_relocate(){fail(ui,"独立配置目录由启动参数指定，不能修改默认数据位置");return;}
     // Native dialogs run a nested Windows loop: never hold an App borrow here.
     let picked = match action.as_str() {
         "export" => platform::pick_file_owned(true, "导出剪贴板历史", "json", hwnd(ui)),
         "import" => platform::pick_file_owned(false, "导入剪贴板历史", "json", hwnd(ui)),
         "legacy" => platform::pick_file_owned(false, "选择旧版 clipboard.db", "db", hwnd(ui)),
+        "relocate" => platform::pick_folder_owned("选择空文件夹：复制历史和设置后重启",hwnd(ui)),
         _ => Ok(None),
     };
     let path = match picked {
@@ -668,6 +672,7 @@ fn data_action(ui: &NativeWindow, app: &Rc<RefCell<App>>, action: String) {
             host.set_paused(true);
         }
         ui.set_paused(true);
+        ui.set_data_busy(true);
         ui.set_error("".into());
         ui.set_status("正在处理历史数据…".into());
         (
@@ -678,7 +683,7 @@ fn data_action(ui: &NativeWindow, app: &Rc<RefCell<App>>, action: String) {
         )
     };
     let handle = std::thread::spawn(move || {
-        let result = (|| -> Result<String, String> {
+        let result = (|| -> Result<DataOutcome, String> {
             if let Some(jobs) = jobs {
                 let (tx, rx) = mpsc::sync_channel(1);
                 jobs.send(Job::Barrier(tx)).map_err(|e| e.to_string())?;
@@ -686,7 +691,8 @@ fn data_action(ui: &NativeWindow, app: &Rc<RefCell<App>>, action: String) {
                     .map_err(|e| e.to_string())?;
             }
             let mut store = Store::open(&root).map_err(|e| e.to_string())?;
-            match action.as_str() {
+            if action=="relocate"{return store.copy_profile_to(path.as_ref().unwrap()).map(DataOutcome::Relocated).map_err(|e|e.to_string());}
+            let message=match action.as_str() {
                 "backup" => store
                     .backup()
                     .map(|p| format!("备份已保存：{}", p.display()))
@@ -704,11 +710,20 @@ fn data_action(ui: &NativeWindow, app: &Rc<RefCell<App>>, action: String) {
                     .map(|n| format!("已导入旧版 {n} 条记录"))
                     .map_err(|e| e.to_string()),
                 _ => Err("未知数据操作".into()),
-            }
+            }?;
+            Ok(DataOutcome::Message(message))
         })();
         post(weak, move |ui, app| {
             let mut a = app.borrow_mut();
             a.interaction.end_data();
+            let mut result=result;
+            if let Ok(DataOutcome::Relocated(target))=&result {
+                match restart_at(target){
+                    Ok(())=>{ui.set_status("数据已验证，正在从新目录重启…".into());let _=slint::quit_event_loop();return;},
+                    Err(e)=>result=Err(e),
+                }
+            }
+            ui.set_data_busy(false);
             a.paused = previous;
             if let Some(host) = &a.host {
                 host.set_paused(previous);
@@ -717,15 +732,25 @@ fn data_action(ui: &NativeWindow, app: &Rc<RefCell<App>>, action: String) {
             ui.set_paused(previous);
             reload(ui, &mut a, false);
             match result {
-                Ok(message) => {
+                Ok(DataOutcome::Message(message)) => {
                     ui.set_status(message.clone().into());
                     ui.set_error(message.into());
                 }
                 Err(e) => fail(ui, e),
+                Ok(DataOutcome::Relocated(_))=>{},
             }
         });
     });
     app.borrow_mut().data_worker = Some(handle);
+}
+
+fn restart_at(target:&Path)->Result<(),String>{
+    let executable=std::env::current_exe().map_err(|e|e.to_string())?;
+    let pointer=beetroot_native::profile_location::pointer_file().map_err(|e|e.to_string())?;
+    beetroot_native::profile_location::activate(&pointer,target,||{
+        std::process::Command::new(executable).args(["--restart-after",&std::process::id().to_string(),"--view","settings","--settings-page","2"]).spawn().map(|_|()).map_err(|e|e.to_string())
+    }).map_err(|e|e.to_string())?;
+    Ok(())
 }
 
 fn legacy_path() -> Option<PathBuf> {
@@ -767,6 +792,7 @@ fn main() {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = std::env::args().collect::<Vec<_>>();
     let arg = |key: &str| args.windows(2).find(|p| p[0] == key).map(|p| p[1].clone());
+    if let Some(parent)=arg("--restart-after"){platform::wait_for_parent(parent.parse()?)?;}
     let smoke = args.iter().any(|s| s == "--smoke");
     let ui_checks=args.iter().any(|s|s=="--ui-checks");
     if ui_checks && !smoke { return Err("--ui-checks requires --smoke and an isolated --profile".into()); }
@@ -818,7 +844,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .map(|t| SharedString::from(t["name"].as_str().unwrap_or("主题")))
             .collect::<Vec<_>>(),
     )));
-    ui.set_data_path(profile.to_string_lossy().to_string().into());
+    let display_path=profile.to_string_lossy();
+    ui.set_data_path(display_path.strip_prefix(r"\\?\").unwrap_or(&display_path).into());
+    ui.set_can_relocate(arg("--profile").is_none()&&!smoke);
     let worker_settings = Arc::new(Mutex::new(settings.clone()));
     let capture_gate = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::sync_channel(8);
@@ -905,6 +933,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         themes,
     }));
     ACTIVE.with(|slot| *slot.borrow_mut() = Some(app.clone()));
+    {let weak=ui.as_weak();ui.on_frame_resized(move||{let weak=weak.clone();slint::Timer::single_shot(Duration::ZERO,move||{if let Some(ui)=weak.upgrade(){if ui.get_window_active(){platform::round_window(hwnd(&ui));}}});});}
     {
         let weak=ui.as_weak();let app=app.clone();
         ui.on_viewport_changed(move||{
@@ -1270,6 +1299,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if arg("--view").as_deref() == Some("settings") {
         settings_ui(&ui, &mut app.borrow_mut());
+        if let Some(page)=arg("--settings-page").and_then(|p|p.parse::<i32>().ok()){ui.set_settings_page(page.clamp(0,3));}
     }
     if arg("--view").as_deref() == Some("about") {
         ui.set_modal(5);
@@ -1406,13 +1436,36 @@ fn run_ui_checks(ui:&NativeWindow,profile:&Path)->Result<(),String> {
     if ui.get_batch_mode(){return Err("Multi-select did not exit on first click".into());}
     click(625.,538.);
     if ui.get_modal()!=3{return Err("Note editor did not open on first click".into());}
-    click(708.,52.);
-    if ui.get_modal()!=0{return Err("Note editor did not close on first click".into());}
+    click(300.,200.);
+    ui.window().dispatch_event(WindowEvent::KeyPressed{text:"NATIVE_NOTE_FIXTURE".into()});
+    ui.window().dispatch_event(WindowEvent::KeyReleased{text:"NATIVE_NOTE_FIXTURE".into()});
+    if ui.get_note_draft()!="NATIVE_NOTE_FIXTURE"{return Err("Note editor did not accept keyboard input in its visible area".into());}
+    let snapshot=ui.window().take_snapshot().map_err(|e|e.to_string())?;
+    image::save_buffer(profile.join("note-editor.png"),snapshot.as_bytes(),snapshot.width(),snapshot.height(),image::ColorType::Rgba8).map_err(|e|e.to_string())?;
+    click(668.,504.);
+    if ui.get_modal()!=0 || !Store::open(profile).map_err(|e|e.to_string())?.all().map_err(|e|e.to_string())?.iter().any(|item|item.note.as_deref()==Some("NATIVE_NOTE_FIXTURE")){return Err("Note was not persisted".into());}
+    click(625.,538.);
+    if ui.get_modal()!=3 || ui.get_note_draft()!="NATIVE_NOTE_FIXTURE"{return Err("Saved note did not reopen".into());}
+    click(300.,200.);
+    ui.window().dispatch_event(WindowEvent::KeyPressed{text:slint::platform::Key::Control.into()});
+    ui.window().dispatch_event(WindowEvent::KeyPressed{text:"a".into()});
+    ui.window().dispatch_event(WindowEvent::KeyReleased{text:"a".into()});
+    ui.window().dispatch_event(WindowEvent::KeyReleased{text:slint::platform::Key::Control.into()});
+    ui.window().dispatch_event(WindowEvent::KeyPressed{text:slint::platform::Key::Backspace.into()});
+    ui.window().dispatch_event(WindowEvent::KeyReleased{text:slint::platform::Key::Backspace.into()});
+    click(668.,504.);
+    if ui.get_modal()!=0 || ui.get_note_count()!=0{return Err("Cleared note did not save".into());}
+    println!("UI PASS note typing, save, reopen and clear");
     println!("UI PASS multi-select and note editor on first pointer click");
     click(725.,538.);
     if ui.get_modal()!=2 {return Err("Settings did not open on first click".into());}
     println!("UI PASS settings on first pointer click");
-    click(300.,100.);
+    for (page,y) in [(1,150.),(2,194.),(3,238.),(0,106.)]{
+        click(90.,y);
+        if ui.get_settings_page()!=page{return Err(format!("Settings category {page} did not open on first click"));}
+    }
+    println!("UI PASS settings appearance, data, about and general navigation");
+    click(450.,177.);
     ui.window().dispatch_event(WindowEvent::KeyPressed{text:slint::platform::Key::Control.into()});
     ui.window().dispatch_event(WindowEvent::KeyPressed{text:slint::platform::Key::Alt.into()});
     ui.window().dispatch_event(WindowEvent::KeyPressed{text:"v".into()});
@@ -1422,20 +1475,20 @@ fn run_ui_checks(ui:&NativeWindow,profile:&Path)->Result<(),String> {
     if ui.get_setting_hotkey()!="Ctrl+Alt+V" {return Err("Keyboard chord was handled as text/paste instead of recording a shortcut".into());}
     if ui.get_recording_hotkey() || ui.get_modal()!=2{return Err("Recording did not finish inside settings".into());}
     println!("UI PASS hotkey records Ctrl+Alt+V from keyboard events");
-    click(300.,100.);
+    click(450.,177.);
     ui.window().dispatch_event(WindowEvent::KeyPressed{text:slint::platform::Key::Shift.into()});
     ui.window().dispatch_event(WindowEvent::KeyReleased{text:slint::platform::Key::Shift.into()});
     if !ui.get_recording_hotkey() || ui.get_setting_hotkey()!="Ctrl+Alt+V"{return Err("A modifier-only press changed the saved chord".into());}
     ui.window().dispatch_event(WindowEvent::KeyPressed{text:slint::platform::Key::Escape.into()});
     ui.window().dispatch_event(WindowEvent::KeyReleased{text:slint::platform::Key::Escape.into()});
     if ui.get_recording_hotkey() || ui.get_modal()!=2 || ui.get_setting_hotkey()!="Ctrl+Alt+V"{return Err("Esc did not cancel recording without closing settings".into());}
-    click(300.,100.);
+    click(450.,177.);
     ui.window().dispatch_event(WindowEvent::KeyPressed{text:"z".into()});
     ui.window().dispatch_event(WindowEvent::KeyReleased{text:"z".into()});
     if ui.get_error().is_empty() || !ui.get_recording_hotkey() || ui.get_setting_hotkey()!="Ctrl+Alt+V"{return Err("Plain typing was accepted as a global shortcut".into());}
     ui.window().dispatch_event(WindowEvent::KeyPressed{text:slint::platform::Key::Escape.into()});
     ui.window().dispatch_event(WindowEvent::KeyReleased{text:slint::platform::Key::Escape.into()});
-    click(300.,100.);
+    click(450.,177.);
     ui.window().dispatch_event(WindowEvent::KeyPressed{text:slint::platform::Key::Control.into()});
     ui.window().dispatch_event(WindowEvent::KeyPressed{text:slint::platform::Key::Shift.into()});
     ui.window().dispatch_event(WindowEvent::KeyPressed{text:"~".into()});
@@ -1445,7 +1498,7 @@ fn run_ui_checks(ui:&NativeWindow,profile:&Path)->Result<(),String> {
     if ui.get_setting_hotkey()!="Ctrl+Shift+Backquote"{return Err("Shifted backquote was not normalized".into());}
     let snapshot=ui.window().take_snapshot().map_err(|e|e.to_string())?;
     image::save_buffer(profile.join("hotkey-settings.png"),snapshot.as_bytes(),snapshot.width(),snapshot.height(),image::ColorType::Rgba8).map_err(|e|e.to_string())?;
-    click(380.,506.);
+    click(668.,504.);
     if ui.get_modal()!=0 || Settings::load(profile).map_err(|e|e.to_string())?.hotkey!="Ctrl+Shift+Backquote"{return Err("Recorded shortcut was not saved to settings".into());}
     println!("UI PASS modifier-only wait, Esc cancel, plain-key rejection and recorded backquote persistence");
     click(725.,538.);
