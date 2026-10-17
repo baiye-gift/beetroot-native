@@ -1,0 +1,11 @@
+# Interaction contract
+
+- Opening via the registered global hotkey saves the target window, clears search/filter and selects the newest item. Opening from the tray allows copy; it does not invent a paste target.
+- Enter/double-click writes the selected record and attempts paste only to the saved, validated target. Explicit Copy never injects input. Esc/close hides; the tray Quit action exits.
+- Background capture preserves an active selection. Preview, note and tool dialogs freeze the record identity; asynchronous OCR also checks the modal generation before changing a preview.
+- Data import/export/backup pause capture, drain pending writes and gate all mutations. Quit is deferred while the data operation is active; final shutdown joins its worker.
+- Errors appear in the modal/footer; failed hotkey replacement retains the previous registration. Failed imports preserve existing rows and clean newly staged owned images.
+- Imports read the legacy database without writing to it. New history and settings use an independent marked native profile. Backups include owned images; portable archives embed image bytes.
+- Clipboard tests must preserve all original formats before mutation and send input only after verifying an owned child process and its current foreground window.
+
+Automated checks cover backend policy and owned-window input flows. Visual snapshots cover main, settings and about. Chinese IME composition, alternate-monitor scaling, accessibility readers and third-party elevated target applications require interactive acceptance on those surfaces.

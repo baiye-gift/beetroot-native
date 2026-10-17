@@ -1,257 +1,324 @@
-import { LineEdit, ListView, TextEdit, AboutSlint, Button, Palette } from "std-widgets.slint";
+import { LineEdit, ListView, TextEdit, AboutSlint, Button, Palette, CheckBox, ComboBox, SpinBox, ScrollView } from "std-widgets.slint";
 
 export global Theme {
-    out property <color> background: #1A1416;
-    out property <color> panel: #221B1E;
-    out property <color> hover: #2E2427;
-    out property <color> active: #3A2C31;
-    out property <color> foreground: #E2D6D0;
-    out property <color> muted: #A0908A;
-    out property <color> accent: #D94E82;
-    out property <color> border: #2A2224;
-    out property <color> star: #D4A04A;
+    in-out property <color> background: #1A1416;
+    in-out property <color> panel: #221B1E;
+    in-out property <color> hover: #2E2427;
+    in-out property <color> active: #3A2C31;
+    in-out property <color> foreground: #E2D6D0;
+    in-out property <color> muted: #A0908A;
+    in-out property <color> accent: #D94E82;
+    in-out property <color> border: #2A2224;
+    in-out property <color> star: #D4A04A;
+    in-out property <bool> blocked: false;
 }
-
-export struct ClipRow {
-    key: string,
-    content: string,
-    note: string,
-    kind: string,
-    source: string,
-    starred: bool,
-}
-
+export struct ClipRow { key: string, content: string, note: string, kind: string, source: string, starred: bool, checked: bool }
 component Action inherits Rectangle {
     in property <string> label;
     in property <image> icon;
     in property <string> hint: label;
     in property <bool> selected;
-    in property <color> foreground: Theme.muted;
+    in property <bool> enabled: !Theme.blocked;
     callback activated;
-    min-width: 30px;
-    height: 48px;
-    accessible-role: button;
-    accessible-label: hint;
-    accessible-action-default => { root.activated(); }
+    min-width: 28px; height: 48px;
+    accessible-role: button; accessible-label: hint; accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.activated(); } }
     Rectangle {
-        x: 0px; y: (parent.height - self.height) / 2;
-        width: parent.width; height: 28px;
+        x: 0px; y: (parent.height - self.height) / 2; width: parent.width; height: 28px;
         border-radius: 14px;
-        background: root.selected ? Theme.accent : touch.has-hover ? Theme.hover : transparent;
-        border-width: focus.has-focus ? 1px : 0px;
-        border-color: Theme.accent;
+        background: root.selected ? Theme.accent : touch.has-hover && root.enabled ? Theme.hover : transparent;
+        border-width: focus.has-focus ? 1px : 0px; border-color: Theme.accent;
     }
     if root.label != "": Text {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
-        text: root.label;
-        color: root.selected ? #1A1416 : root.foreground;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        font-size: 12px;
+        x: 0px; y: 0px; width: parent.width; height: parent.height; text: root.label;
+        color: root.selected ? Theme.background : Theme.muted;
+        horizontal-alignment: center; vertical-alignment: center; font-size: 12px;
     }
     if root.label == "": Image {
-        source: root.icon;
-        width: 15px; height: 15px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
+        source: root.icon; width: 15px; height: 15px;
+        x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+        opacity: root.enabled ? 1 : 0.5;
     }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.activated(); }
-    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.activated(); } }
     focus := FocusScope {
-        key-pressed(event) => {
-            if (event.text == Key.Return || event.text == " ") { root.activated(); return accept; }
-            return reject;
-        }
+        enabled: root.enabled;
+        key-pressed(e) => { if e.text == Key.Return || e.text == " " { root.activated(); return accept; } return reject; }
     }
 }
-
+component Label inherits Text { color: Theme.muted; vertical-alignment: center; }
 export component NativeWindow inherits Window {
-    title: "Beetroot · 原生界面预览";
-    preferred-width: 760px;
-    preferred-height: 560px;
-    min-width: 480px;
-    min-height: 360px;
-    no-frame: true;
-    background: Theme.background;
-    default-font-family: "Segoe UI";
-    default-font-size: 13px;
+    title: "Beetroot Native";
+    icon: @image-url("icons/app.png");
+    preferred-width: 760px; preferred-height: 560px; min-width: 640px; min-height: 360px;
+    no-frame: true; background: Theme.background;
+    default-font-family: "Segoe UI"; default-font-size: font-px * 1px;
+    in property <float> font-px: 13;
+    in property <bool> light-theme;
     init => { Palette.color-scheme = dark; }
+    changed light-theme => { Palette.color-scheme = root.light-theme ? light : dark; }
 
     in property <[ClipRow]> rows;
     in-out property <string> query;
     in-out property <int> filter;
-    in-out property <int> selected-index: 0;
+    in-out property <int> selected-index;
     in property <int> total-count;
     in property <int> starred-count;
     in property <int> text-count;
     in property <int> image-count;
     in property <int> note-count;
-    in property <string> status: "本地历史预览";
+    in property <[string]> apps;
+    in-out property <int> app-index;
+    in property <string> status: "复制文本或图片后会自动记录";
+    in property <string> error;
+    in property <bool> paused;
+    in-out property <bool> batch-mode;
+    in property <int> checked-count;
+    in property <bool> window-active: true;
+    in property <bool> selected-is-image;
+    in-out property <int> modal;
     in property <string> preview-title;
     in property <string> preview-text;
     in property <image> preview-image;
     in property <bool> preview-is-image;
-    in-out property <bool> preview-open;
-    in-out property <bool> about-open;
+    in property <bool> ocr-busy;
+    in-out property <string> note-draft;
+    in property <string> delete-message;
+    in-out property <string> setting-hotkey;
+    in-out property <int> setting-history: 500;
+    in-out property <int> setting-days;
+    in-out property <int> setting-font: 13;
+    in-out property <int> setting-theme;
+    in property <[string]> theme-names;
+    in-out property <string> setting-accent;
+    in-out property <int> setting-paste;
+    in-out property <int> setting-format;
+    in-out property <int> setting-search;
+    in-out property <bool> setting-top;
+    in-out property <bool> setting-autostart;
+    in property <string> data-path;
     callback search-changed(string);
     callback filter-changed(int);
+    callback app-changed(int);
     callback select-row(int);
+    callback activate-row(int,bool);
     callback preview-row(int);
     callback star-row(int);
-    callback close-preview;
-    callback close-app;
+    callback toggle-checked(int);
+    callback batch-changed(bool);
+    callback batch-copy;
+    callback delete-request;
+    callback delete-confirm;
+    callback note-request;
+    callback note-save(string);
+    callback close-modal;
+    callback hide-app;
+    callback quit-app;
+    callback pause-toggle;
+    callback settings-request;
+    callback settings-save;
+    callback data-action(string);
+    callback ocr-request;
+    callback tool-apply(int);
+    callback tools-request;
 
-    changed selected-index => {
-        if (root.selected-index * 48px + list.content-y < 0px) {
-            list.content-y = -root.selected-index * 48px;
-        } else if ((root.selected-index + 1) * 48px + list.content-y > list.visible-height) {
-            list.content-y = list.visible-height - (root.selected-index + 1) * 48px;
-        }
+    public function reset-list() { list.content-y = 0px; }
+    public function prepare-hide() { park.focus(); }
+    public function prepare-show() { search.focus(); }
+    changed modal => {
+        Theme.blocked = root.modal != 0 || !root.window-active;
+        if root.modal == 0 { search.focus(); }
+        
+        
+        else { modal-keys.focus(); }
     }
-
-    forward-focus: keys;
-    keys := FocusScope {
+    changed window-active => {
+        Theme.blocked = root.modal != 0 || !root.window-active;
+        if !root.window-active { park.focus(); }
+    }
+    changed selected-index => {
+        if root.selected-index*48px+list.content-y < 0px { list.content-y = -root.selected-index*48px; }
+        else if (root.selected-index+1)*48px+list.content-y > list.visible-height { list.content-y = list.visible-height - (root.selected-index+1)*48px; }
+    }
+    forward-focus: main-keys;
+    park := FocusScope { width: 0px; height: 0px; }
+    main-keys := FocusScope {
+        enabled: root.modal == 0 && root.window-active;
         forward-focus: search;
-        key-pressed(event) => {
-            if (event.text == Key.Escape) {
-                if (root.preview-open) { root.close-preview(); }
-                else if (root.about-open) { root.about-open = false; }
-                else { root.close-app(); }
-                return accept;
-            }
-            if (!root.preview-open && !root.about-open) {
-                if (event.text == Key.DownArrow && root.rows.length > 0) {
-                    root.select-row(min(root.selected-index + 1, root.rows.length - 1)); return accept;
-                }
-                if (event.text == Key.UpArrow && root.rows.length > 0) {
-                    root.select-row(max(root.selected-index - 1, 0)); return accept;
-                }
-                if (event.text == Key.Return && root.rows.length > 0) {
-                    root.preview-row(root.selected-index); return accept;
-                }
-            }
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.hide-app(); return accept; }
+            if e.text == Key.DownArrow && root.rows.length > 0 { root.select-row(min(root.selected-index+1,root.rows.length - 1)); return accept; }
+            if e.text == Key.UpArrow && root.rows.length > 0 { root.select-row(max(root.selected-index - 1,0)); return accept; }
+            if e.text == Key.Return && root.rows.length > 0 { root.activate-row(root.selected-index,e.modifiers.control); return accept; }
+            if e.text == Key.Delete && root.rows.length > 0 { root.delete-request(); return accept; }
+            if e.modifiers.alt && (e.text == "t" || e.text == "T") { root.tools-request(); return accept; }
+            if e.modifiers.control && (e.text == "p" || e.text == "P") { root.preview-row(root.selected-index); return accept; }
             return reject;
         }
         VerticalLayout {
             spacing: 0px;
             Rectangle {
-                height: 48px;
-                background: Theme.panel;
+                height: 48px; background: Theme.panel;
                 WindowMoveArea { width: 18px; height: parent.height; }
                 HorizontalLayout {
                     padding-left: 20px; padding-right: 10px; spacing: 10px;
-                    Rectangle { width: 16px; Image { source: @image-url("icons/search.svg"); width: 16px; height: 16px; x: 0px; y: (parent.height - self.height) / 2; } }
+                    Rectangle { width: 16px; Image { source: @image-url("icons/search.svg"); width: 16px; height: 16px; x:0px; y:(parent.height - self.height)/2; } }
                     Rectangle {
                         horizontal-stretch: 1;
-                        Text { x: 0px; y: 0px; width: parent.width; height: parent.height; text: "搜索剪贴板历史…"; visible: root.query == ""; color: Theme.muted; horizontal-alignment: left; vertical-alignment: center; }
+                        Text { x:0px;y:0px;width:parent.width;height:parent.height;text:"搜索剪贴板历史…";visible:root.query=="";color:Theme.muted;vertical-alignment:center; }
                         search := TextInput {
-                            text <=> root.query;
-                            color: Theme.foreground;
-                            single-line: true;
-                            vertical-alignment: center;
-                            selection-background-color: Theme.accent;
-                            selection-foreground-color: Theme.background;
-                            edited => { root.search-changed(self.text); }
-                            accepted => { if (root.rows.length > 0) { root.preview-row(root.selected-index); } }
+                            text <=> root.query; color:Theme.foreground; single-line:true; vertical-alignment:center;
+                            enabled:root.modal==0 && root.window-active; accessible-label:"搜索剪贴板历史";
+                            selection-background-color:Theme.accent;selection-foreground-color:Theme.background;
+                            edited => {root.search-changed(self.text);}
+                            accepted => {if root.rows.length>0 {root.activate-row(root.selected-index,false);}}
                         }
-                        Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: search.has-focus ? Theme.accent.transparentize(0.5) : transparent; }
+                        Rectangle {x:0px;y:parent.height - 1px;width:parent.width;height:1px;background:search.has-focus?Theme.accent.transparentize(0.5):transparent;}
                     }
-                    if root.query != "": Action { width: 28px; icon: @image-url("icons/close.svg"); hint: "清除搜索"; activated => { root.query = ""; root.search-changed(""); search.focus(); } }
-                    WindowMoveArea { width: 24px; Image { source: @image-url("icons/grip.svg"); width: 15px; height: 15px; x: 4px; y: (parent.height - self.height) / 2; } }
-                    Action { width: 28px; icon: @image-url("icons/close.svg"); hint: "关闭预览程序"; activated => { root.close-app(); } }
+                    if root.query!="": Action {width:28px;icon:@image-url("icons/close.svg");hint:"清除搜索";activated=>{root.query="";root.search-changed("");search.focus();}}
+                    WindowMoveArea {width:24px;Image {source:@image-url("icons/grip.svg");width:15px;height:15px;x:4px;y:(parent.height - self.height)/2;}}
+                    Action {width:28px;icon:@image-url("icons/close.svg");hint:"隐藏到托盘";activated=>{root.hide-app();}}
                 }
             }
             Rectangle {
-                height: 38px;
-                background: Theme.panel;
+                height:38px;background:Theme.panel;
                 HorizontalLayout {
-                    padding-left: 20px; padding-right: 20px; spacing: 6px; alignment: start;
-                    Action { width: 74px; height: 38px; label: "全部 (" + root.total-count + ")"; selected: root.filter == 0; activated => { root.filter-changed(0); } }
-                    Action { width: 70px; height: 38px; label: "收藏 (" + root.starred-count + ")"; selected: root.filter == 1; activated => { root.filter-changed(1); } }
-                    Action { width: 70px; height: 38px; label: "文本 (" + root.text-count + ")"; selected: root.filter == 2; activated => { root.filter-changed(2); } }
-                    Action { width: 70px; height: 38px; label: "图片 (" + root.image-count + ")"; selected: root.filter == 3; activated => { root.filter-changed(3); } }
-                    Action { width: 70px; height: 38px; label: "备注 (" + root.note-count + ")"; selected: root.filter == 4; activated => { root.filter-changed(4); } }
+                    padding-left:20px;padding-right:20px;spacing:6px;alignment:start;
+                    Action {width:74px;height:38px;label:"全部 ("+root.total-count+")";selected:root.filter==0;activated=>{root.filter-changed(0);}}
+                    Action {width:70px;height:38px;label:"收藏 ("+root.starred-count+")";selected:root.filter==1;activated=>{root.filter-changed(1);}}
+                    Action {width:70px;height:38px;label:"文本 ("+root.text-count+")";selected:root.filter==2;activated=>{root.filter-changed(2);}}
+                    Action {width:70px;height:38px;label:"图片 ("+root.image-count+")";selected:root.filter==3;activated=>{root.filter-changed(3);}}
+                    Action {width:70px;height:38px;label:"备注 ("+root.note-count+")";selected:root.filter==4;activated=>{root.filter-changed(4);}}
+                    ComboBox {model:root.apps;current-index<=>root.app-index;enabled:!Theme.blocked;selected(index)=>{root.app-changed(self.current-index);}}
                 }
             }
-            Rectangle { height: 1px; background: Theme.border; }
+            Rectangle {height:1px;background:Theme.border;}
             Rectangle {
-                vertical-stretch: 1;
-                if root.rows.length == 0: Text {
-                    text: root.query == "" ? "此分类暂无记录" : "没有找到匹配的记录";
-                    color: Theme.muted; horizontal-alignment: center; vertical-alignment: center;
+                vertical-stretch:1;
+                if root.rows.length==0: Text {
+                    text:root.query!=""?"没有找到匹配的记录":root.paused?"采集已暂停":"还没有历史记录\n复制文本或图片后会自动出现在这里";
+                    color:Theme.muted;horizontal-alignment:center;vertical-alignment:center;
                 }
                 list := ListView {
-                    visible: root.rows.length > 0;
+                    visible:root.rows.length>0;
                     for row[index] in root.rows: Rectangle {
-                        height: 48px;
-                        background: root.selected-index == index ? Theme.active : row-touch.has-hover ? Theme.hover : Theme.background;
-                        accessible-role: list-item;
-                        accessible-label: row.content;
-                        row-touch := TouchArea {
-                            clicked => { root.select-row(index); keys.focus(); }
-                            double-clicked => { root.preview-row(index); }
+                        height:48px;background:root.selected-index==index?Theme.active:row-touch.has-hover?Theme.hover:Theme.background;
+                        accessible-role:list-item;accessible-label:row.content;
+                        row-touch:=TouchArea {
+                            enabled:!Theme.blocked;
+                            clicked=>{root.select-row(index);main-keys.focus();}
+                            double-clicked=>{root.activate-row(index,false);}
                         }
-                        if root.selected-index == index: Rectangle { x: 0px; y: 0px; width: 3px; height: parent.height; background: Theme.accent; }
+                        if root.selected-index==index: Rectangle {x:0px;y:0px;width:3px;height:parent.height;background:Theme.accent;}
                         HorizontalLayout {
-                            padding-left: 20px; padding-right: 20px; spacing: 12px;
+                            padding-left:20px;padding-right:20px;spacing:10px;
+                            if root.batch-mode: CheckBox {checked:row.checked;enabled:!Theme.blocked;toggled=>{root.toggle-checked(index);}}
                             VerticalLayout {
-                                alignment: center; spacing: 3px;
-                                Text { text: row.content; color: Theme.foreground; overflow: elide; wrap: no-wrap; }
-                                if row.note != "": Text { text: row.note; color: Theme.muted; font-size: 11px; overflow: elide; wrap: no-wrap; }
+                                alignment:center;spacing:3px;
+                                Text {text:row.content;color:Theme.foreground;overflow:elide;wrap:no-wrap;}
+                                if row.note!="":Text {text:row.note;color:Theme.muted;font-size:11px;overflow:elide;wrap:no-wrap;}
                             }
-                            Rectangle { width: 22px; Image { source: row.kind == "image" ? @image-url("icons/image.svg") : @image-url("icons/note.svg"); visible: row.kind == "image" || row.note != ""; width: 14px; height: 14px; x: 4px; y: (parent.height - self.height) / 2; } }
-                            Text { width: 36px; text: row.source; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
-                            Action { width: 28px; icon: row.starred ? @image-url("icons/star-filled.svg") : @image-url("icons/star.svg"); hint: row.starred ? "取消收藏" : "收藏"; activated => { root.star-row(index); } }
-                            Action { width: 28px; icon: @image-url("icons/expand.svg"); hint: "打开完整预览"; activated => { root.preview-row(index); } }
+                            Rectangle {width:18px;Image {source:row.kind=="image"?@image-url("icons/image.svg"):@image-url("icons/note.svg");visible:row.kind=="image"||row.note!="";width:14px;height:14px;x:2px;y:(parent.height - self.height)/2;}}
+                            Text {width:54px;text:row.source;color:Theme.muted;font-size:11px;overflow:elide;vertical-alignment:center;}
+                            Action {width:28px;icon:row.starred?@image-url("icons/star-filled.svg"):@image-url("icons/star.svg");hint:row.starred?"取消收藏":"收藏";activated=>{root.star-row(index);}}
+                            Action {width:28px;icon:@image-url("icons/expand.svg");hint:"完整预览 / Ctrl+P";activated=>{root.preview-row(index);}}
                         }
                     }
                 }
             }
             Rectangle {
-                height: 44px;
-                background: Theme.panel;
+                height:44px;background:Theme.panel;
                 HorizontalLayout {
-                    padding-left: 20px; padding-right: 14px; spacing: 10px;
-                    Text { text: "↑↓ 选择 · Enter 预览 · Esc 关闭"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
-                    Text { text: root.status; color: Theme.muted; font-size: 11px; vertical-alignment: center; horizontal-alignment: right; }
-                    Action { width: 32px; height: 44px; icon: @image-url("icons/info.svg"); hint: "关于此原型"; activated => { root.about-open = true; } }
+                    padding-left:20px;padding-right:14px;spacing:6px;
+                    if !root.batch-mode: Text {text:"↑↓ 选择 · Enter 粘贴 · Esc 隐藏";color:Theme.muted;font-size:11px;vertical-alignment:center;}
+                    if root.batch-mode: Label {text:"已选 "+root.checked-count+" 条";}
+                    if root.batch-mode: Action {width:52px;height:44px;label:"复制";activated=>{root.batch-copy();}}
+                    if root.batch-mode: Action {width:52px;height:44px;label:"删除";activated=>{root.delete-request();}}
+                    Text {text:root.status;color:Theme.muted;font-size:11px;overflow:elide;vertical-alignment:center;horizontal-alignment:right;}
+                    Action {width:42px;height:44px;label:root.batch-mode?"完成":"多选";activated=>{root.batch-changed(!root.batch-mode);}}
+                    if !root.batch-mode: Action {width:42px;height:44px;label:"备注";activated=>{root.note-request();}}
+                    Action {width:42px;height:44px;label:root.paused?"继续":"暂停";selected:root.paused;activated=>{root.pause-toggle();}}
+                    Action {width:42px;height:44px;label:"设置";activated=>{root.settings-request();}}
                 }
             }
         }
-    if root.preview-open: Rectangle {
-        background: #00000099;
-        TouchArea { clicked => { root.close-preview(); } }
+    }
+    modal-keys := FocusScope {
+        visible:root.modal!=0;enabled:root.modal!=0&&root.window-active;
+        key-pressed(e)=>{if e.text==Key.Escape {root.close-modal();return accept;}return reject;}
         Rectangle {
-            x: 24px; y: 24px; width: parent.width - 48px; height: parent.height - 48px;
-            background: Theme.panel; border-radius: 10px; border-width: 1px; border-color: Theme.border;
-            TouchArea {}
-            VerticalLayout {
-                padding: 18px; spacing: 14px;
-                HorizontalLayout {
-                    Text { text: root.preview-title; color: Theme.foreground; font-size: 14px; vertical-alignment: center; overflow: elide; }
-                    Action { width: 32px; height: 28px; icon: @image-url("icons/close.svg"); hint: "关闭预览"; activated => { root.close-preview(); keys.focus(); } }
+            background:#00000099;
+            TouchArea {clicked=>{root.close-modal();}}
+            Rectangle {
+                x:20px;y:20px;width:parent.width - 40px;height:parent.height - 40px;
+                background:Theme.panel;border-radius:10px;border-width:1px;border-color:Theme.border;TouchArea {}
+                VerticalLayout {
+                    padding:18px;spacing:12px;
+                    HorizontalLayout {
+                        Text {text:root.modal==1?root.preview-title:root.modal==2?"设置":root.modal==3?"编辑备注":root.modal==4?"本地文本工具":root.modal==5?"关于 Beetroot Native":"删除记录";color:Theme.foreground;font-size:16px;vertical-alignment:center;overflow:elide;}
+                        Action {width:28px;height:28px;icon:@image-url("icons/close.svg");hint:"关闭";enabled:true;activated=>{root.close-modal();}}
+                    }
+                    if root.modal==1: VerticalLayout {
+                        spacing:12px;
+                        if root.preview-is-image: Image {source:root.preview-image;image-fit:contain;}
+                        if !root.preview-is-image: TextEdit {text:root.preview-text;read-only:true;wrap:word-wrap;enabled:root.window-active;}
+                        HorizontalLayout {
+                            Button {text:"复制";clicked=>{root.activate-row(root.selected-index,true);}}
+                            Button {text:"备注";clicked=>{root.note-request();}}
+                            Button {text:"删除";clicked=>{root.delete-request();}}
+                            if root.preview-is-image: Button {text:root.ocr-busy?"识别中…":"识别文字";enabled:!root.ocr-busy;clicked=>{root.ocr-request();}}
+                            if !root.preview-is-image: Button {text:"本地工具";clicked=>{root.tools-request();}}
+                        }
+                    }
+                    if root.modal==2: ScrollView {
+                        VerticalLayout {
+                            spacing:12px;
+                            HorizontalLayout {Label {width:112px;text:"呼出快捷键";}hotkey-edit:=LineEdit {text<=>root.setting-hotkey;placeholder-text:"Ctrl+Backquote";}}
+                            HorizontalLayout {Label {width:112px;text:"历史保留条数";}SpinBox {value<=>root.setting-history;minimum:1;maximum:100000;}}
+                            HorizontalLayout {Label {width:112px;text:"自动清理天数";}SpinBox {value<=>root.setting-days;minimum:0;maximum:36500;}Label {text:"0 为关闭，收藏保留";}}
+                            HorizontalLayout {Label {width:112px;text:"外观主题";}ComboBox {model:root.theme-names;current-index<=>root.setting-theme;}}
+                            HorizontalLayout {Label {width:112px;text:"强调色";}LineEdit {text<=>root.setting-accent;placeholder-text:"留空沿用主题 / #D94E82";}}
+                            HorizontalLayout {Label {width:112px;text:"文字大小";}SpinBox {value<=>root.setting-font;minimum:10;maximum:24;}}
+                            HorizontalLayout {Label {width:112px;text:"选择记录后";}ComboBox {model:["粘贴到原窗口","仅复制"];current-index<=>root.setting-paste;}}
+                            HorizontalLayout {Label {width:112px;text:"文本格式";}ComboBox {model:["纯文本","保留原始格式"];current-index<=>root.setting-format;}}
+                            HorizontalLayout {Label {width:112px;text:"搜索方式";}ComboBox {model:["模糊搜索","正则表达式","精确包含"];current-index<=>root.setting-search;}}
+                            CheckBox {text:"窗口置顶";checked<=>root.setting-top;}
+                            CheckBox {text:"登录时启动";checked<=>root.setting-autostart;}
+                            HorizontalLayout {
+                                Button {text:"备份";clicked=>{root.data-action("backup");}}
+                                Button {text:"导出历史";clicked=>{root.data-action("export");}}
+                                Button {text:"导入历史";clicked=>{root.data-action("import");}}
+                            }
+                            HorizontalLayout {
+                                Button {text:"导入旧版历史";clicked=>{root.data-action("legacy");}}
+                                Button {text:"关于";clicked=>{root.modal=5;}}
+                            }
+                            Text {text:"数据目录："+root.data-path;color:Theme.muted;wrap:word-wrap;font-size:11px;}
+                        }
+                    }
+                    if root.modal==3: Rectangle {vertical-stretch:1;note-edit:=TextEdit {text<=>root.note-draft;wrap:word-wrap;}}
+                    if root.modal==4: VerticalLayout {
+                        spacing:10px;
+                        Text {text:"处理结果会作为新记录保存并复制。";color:Theme.muted;}
+                        for label[index] in ["大写","小写","词首大写","整理空白","移除空格","合并为单行","按行排序","去除重复行"]:Button {text:label;clicked=>{root.tool-apply(index);}}
+                    }
+                    if root.modal==5: VerticalLayout {
+                        spacing:12px;
+                        Text {text:"Beetroot Native 0.2.0";color:Theme.foreground;font-size:20px;}
+                        Text {text:"本地剪贴板历史 · Rust 原生界面\n文本与图片、收藏备注、快捷键和托盘\n不含 AI、云同步或 WebView。";color:Theme.muted;wrap:word-wrap;}
+                        AboutSlint {}
+                        Button {text:"退出程序";clicked=>{root.quit-app();}}
+                    }
+                    if root.modal==6: Text {text:root.delete-message;color:Theme.foreground;wrap:word-wrap;}
+                    if root.error!="": Text {text:root.error;color:Theme.accent;wrap:word-wrap;}
+                    if root.modal==2: Button {text:"保存设置";clicked=>{root.settings-save();}}
+                    if root.modal==3: Button {text:"保存备注";clicked=>{root.note-save(root.note-draft);}}
+                    if root.modal==6: Button {text:"确认删除";clicked=>{root.delete-confirm();}}
                 }
-                if root.preview-is-image: Image { source: root.preview-image; image-fit: contain; }
-                if !root.preview-is-image: TextEdit { text: root.preview-text; read-only: true; wrap: word-wrap; }
             }
         }
-    }
-    if root.about-open: Rectangle {
-        background: #00000099;
-        TouchArea { clicked => { root.about-open = false; } }
-        Rectangle {
-            width: min(420px, parent.width - 48px); height: 260px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-            background: Theme.panel; border-radius: 10px; TouchArea {}
-            VerticalLayout {
-                padding: 24px; spacing: 12px;
-                Text { text: "Beetroot · 原生界面预览"; color: Theme.foreground; font-size: 18px; }
-                Text { text: "独立模拟历史，用于验证原生界面。\n正式采集、粘贴和 OCR 尚未接入。"; color: Theme.muted; wrap: word-wrap; }
-                AboutSlint {}
-                Button { text: "关闭"; clicked => { root.about-open = false; keys.focus(); } }
-            }
-        }
-    }
     }
 }
+
+
+
+

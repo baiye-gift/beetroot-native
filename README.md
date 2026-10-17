@@ -1,0 +1,19 @@
+# Beetroot Native
+
+保留 Beetroot 的深色界面、粉色强调色与“搜索—分类—历史—操作栏”布局，使用 Rust + Slint 原生绘制。没有 WebView、AI、云同步、遥测或自动更新。
+
+- 文字、HTML、PNG 和资源管理器单张 PNG 文件复制；后台使用 Windows 剪贴板事件。
+- 默认 `Ctrl+反引号` 呼出，Enter 或双击粘贴，Esc 隐藏。Ctrl+P 预览，Alt+T 本地文字工具。
+- 搜索、收藏、备注、来源筛选、批量操作、按需 Windows OCR。
+- 托盘菜单、暂停、开机启动；主题、字号、热键、纯文本/原格式粘贴可配置。
+- SQLite 持久化，自包含备份与 JSON 导入导出；首次启动只读导入旧版历史，保留原库。
+
+默认历史上限 500 条。原生数据存放在 `%LOCALAPPDATA%\BeetrootNative`。旧版的主题、开机启动等偏好不自动复制，请在原生版设置中调整。
+
+自动粘贴只接受呼出时保存、仍有效的目标窗口；目标变化或修饰键未释放时只复制。密码管理器排除标记会阻止记录。PNG 限制 16 MiB、16,777,216 像素和 64 MiB 解码分配；OCR 另受 Windows 语言包及图片边长限制。
+
+构建：Windows x64、MSVC、Rust 1.95，执行 `cargo build --release --locked`。测试：`cargo test --release --locked`。构建产物为 `target/release/beetroot-native.exe`。
+
+运行 `native-runtime-test --run-owned-tests --app-exe <绝对exe路径>` 可执行显式验收：先保存原剪贴板所有可物化格式，只向自己的测试窗口注入输入，最后恢复剪贴板。无法完整保存时会在写入前中止。此工具不会由应用自动运行。
+
+原项目及搜索算法、图标与主题的版权归各自作者；见 LICENSE、NOTICE 和第三方许可证。设置中的“关于”包含 Slint attribution。
