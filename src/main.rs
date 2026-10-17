@@ -5,13 +5,13 @@ use beetroot_native::{
     platform::{self, Event, NativeHost},
     settings::Settings,
     store::{self, Store},
-    text_tools, view_model,
+    text_tools, view_model, thumbnails,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashSet,HashMap},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -27,6 +27,7 @@ enum Job {
     Prune,
     Barrier(mpsc::SyncSender<()>),
 }
+struct ThumbJob {id:i64,path:PathBuf,root:PathBuf,generation:u64}
 struct App {
     store: Store,
     settings: Settings,
@@ -36,6 +37,14 @@ struct App {
     worker: Option<std::thread::JoinHandle<()>>,
     data_worker: Option<std::thread::JoinHandle<()>>,
     capture_gate: Arc<AtomicBool>,
+    rows_model:Rc<VecModel<ClipRow>>,
+    thumbs:HashMap<i64,slint::Image>,
+    thumb_order:thumbnails::CacheOrder,
+    thumb_pending:HashSet<i64>,
+    thumb_failed:HashSet<i64>,
+    thumb_generation:u64,
+    thumb_tx:Option<mpsc::SyncSender<ThumbJob>>,
+    thumb_worker:Option<std::thread::JoinHandle<()>>,
     all: Vec<ClipboardItem>,
     visible: Vec<ClipboardItem>,
     apps: Vec<String>,
@@ -50,17 +59,22 @@ struct App {
     themes: Vec<serde_json::Value>,
 }
 thread_local! {static ACTIVE: RefCell<Option<Rc<RefCell<App>>>> = const { RefCell::new(None) };}
+fn diagnostic(message: impl std::fmt::Display) {
+    if std::env::args().any(|s|s=="--diagnostics") { eprintln!("native diagnostic: {message}"); }
+}
 fn post(
     weak: slint::Weak<NativeWindow>,
     action: impl FnOnce(&NativeWindow, &Rc<RefCell<App>>) + Send + 'static,
 ) {
-    let _ = weak.upgrade_in_event_loop(move |ui| {
+    let queued = weak.upgrade_in_event_loop(move |ui| {
+        diagnostic("UI dispatch");
         ACTIVE.with(|slot| {
             if let Some(app) = slot.borrow().as_ref().cloned() {
                 action(&ui, &app);
-            }
+            } else { diagnostic("UI dispatch has no active application"); }
         })
     });
+    if let Err(e)=queued {diagnostic(format!("UI queue failed: {e}"));}
 }
 fn fail(ui: &NativeWindow, error: impl std::fmt::Display) {
     let message = error.to_string();
@@ -75,6 +89,7 @@ fn hwnd(ui: &NativeWindow) -> isize {
     }
 }
 fn hide(ui: &NativeWindow, app: &mut App) {
+    clear_thumbnails(app);
     app.interaction.close();
     ui.set_window_active(false);
     ui.invoke_prepare_hide();
@@ -85,6 +100,7 @@ fn hide(ui: &NativeWindow, app: &mut App) {
     let _ = ui.hide();
 }
 fn show(ui: &NativeWindow, app: &mut App, target: isize) {
+    diagnostic("show requested");
     app.target = target;
     ui.set_window_active(true);
     ui.set_modal(0);
@@ -96,7 +112,8 @@ fn show(ui: &NativeWindow, app: &mut App, target: isize) {
     app.filter = 0;
     ui.set_filter(0);
     reload(ui, app, true);
-    let _ = ui.show();
+    if let Err(e)=ui.show(){fail(ui,e);diagnostic("show failed");return;}
+    diagnostic("show completed");
     let window = hwnd(ui);
     platform::configure_window(window, app.settings.always_on_top);
     platform::activate_window(window);
@@ -162,9 +179,12 @@ fn refresh(ui: &NativeWindow, app: &mut App, reset: bool) {
             source: item.source_app.clone().unwrap_or_default().into(),
             starred: item.starred,
             checked: app.checked.contains(&item.id),
+            thumbnail:app.thumbs.get(&item.id).cloned().unwrap_or_default(),
+            has_thumbnail:app.thumbs.contains_key(&item.id),
         })
         .collect::<Vec<_>>();
-    ui.set_rows(ModelRc::new(VecModel::from(model)));
+    app.rows_model=Rc::new(VecModel::from(model));
+    ui.set_rows(ModelRc::from(app.rows_model.clone()));
     ui.set_selected_index(selected);
     ui.set_selected_is_image(
         app.visible
@@ -211,6 +231,41 @@ fn refresh(ui: &NativeWindow, app: &mut App, reset: bool) {
     } else {
         format!("{} 条记录", app.visible.len()).into()
     });
+    request_thumbnails(ui,app);
+}
+fn clear_thumbnails(app:&mut App){
+    app.thumb_generation=app.thumb_generation.wrapping_add(1);app.thumbs.clear();app.thumb_order.clear();app.thumb_pending.clear();app.thumb_failed.clear();
+    for index in 0..app.rows_model.row_count(){if let Some(mut row)=app.rows_model.row_data(index){if row.has_thumbnail{row.has_thumbnail=false;row.thumbnail=slint::Image::default();app.rows_model.set_row_data(index,row);}}}
+}
+fn request_thumbnails(ui:&NativeWindow,app:&mut App){
+    if !ui.get_window_active(){return;}
+    let start=ui.get_viewport_first().max(0) as usize;
+    let count=ui.get_viewport_count().clamp(1,32) as usize;
+    for item in app.visible.iter().skip(start).take(count){
+        if item.content_type!="image"{continue;}
+        if app.thumbs.contains_key(&item.id){app.thumb_order.touch(item.id);continue;}
+        if app.thumb_pending.contains(&item.id)||app.thumb_failed.contains(&item.id){continue;}
+        let Some(path)=item.image_path.as_ref()else{continue;};
+        let job=ThumbJob{id:item.id,path:PathBuf::from(path),root:app.store.root().join("images"),generation:app.thumb_generation};
+        if let Some(tx)=&app.thumb_tx{match tx.try_send(job){Ok(())=>{app.thumb_pending.insert(item.id);},Err(_)=>break}}
+    }
+}
+fn finish_thumbnail(ui:&NativeWindow,app:&mut App,id:i64,generation:u64,result:Result<thumbnails::Thumbnail,String>){
+    if generation!=app.thumb_generation{return;}
+    app.thumb_pending.remove(&id);
+    if !ui.get_window_active(){return;}
+    if !app.all.iter().any(|item|item.id==id&&item.content_type=="image"){return;}
+    match result{
+        Ok(thumb)=>{
+            let buffer=slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&thumb.rgba,thumb.width,thumb.height);
+            let image=slint::Image::from_rgba8(buffer);
+            app.thumbs.insert(id,image.clone());
+            if let Some(evicted)=app.thumb_order.touch(id){app.thumbs.remove(&evicted);if let Some(index)=app.visible.iter().position(|item|item.id==evicted){if let Some(mut row)=app.rows_model.row_data(index){row.has_thumbnail=false;row.thumbnail=slint::Image::default();app.rows_model.set_row_data(index,row);}}}
+            if let Some(index)=app.visible.iter().position(|item|item.id==id){if let Some(mut row)=app.rows_model.row_data(index){row.has_thumbnail=true;row.thumbnail=image;app.rows_model.set_row_data(index,row);}}
+        }
+        Err(_)=>{app.thumb_failed.insert(id);}
+    }
+    request_thumbnails(ui,app);
 }
 fn selected(ui: &NativeWindow, app: &App) -> Option<ClipboardItem> {
     app.interaction.current(
@@ -320,6 +375,7 @@ fn activate(ui: &NativeWindow, app: &mut App, index: i32, copy_only: bool) {
         let target = app.target;
         let pasted = host.paste_to(target)?;
         if pasted {
+            clear_thumbnails(app);
             ui.set_window_active(false);
             ui.invoke_prepare_hide();
             ui.hide().map_err(|e| e.to_string())?;
@@ -528,6 +584,7 @@ fn save_settings(ui: &NativeWindow, app: &mut App) {
     }
 }
 fn handle_event(ui: &NativeWindow, app: &Rc<RefCell<App>>, event: Event) {
+    diagnostic("native event delivered");
     let mut app = app.borrow_mut();
     match event {
         Event::Toggle { target } => {
@@ -703,6 +760,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = std::env::args().collect::<Vec<_>>();
     let arg = |key: &str| args.windows(2).find(|p| p[0] == key).map(|p| p[1].clone());
     let smoke = args.iter().any(|s| s == "--smoke");
+    let ui_checks=args.iter().any(|s|s=="--ui-checks");
+    if ui_checks && !smoke { return Err("--ui-checks requires --smoke and an isolated --profile".into()); }
     if !smoke {
         // A normal second launch only brings the existing instance forward.
         unsafe {
@@ -722,6 +781,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let fresh = !profile.join("clipboard.db").exists();
     let mut store = Store::open(&profile)?;
+    if ui_checks {
+        store.insert(&Capture{content:ClipboardContent::Text{text:"UI pointer fixture".into(),html:None},source_app:Some("SyntheticFixture".into()),source_title:None})?;
+        let mut png=std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(3,2,image::Rgba([220,70,120,255])).write_to(&mut png,image::ImageFormat::Png)?;
+        store.insert(&Capture{content:ClipboardContent::Image{png:png.into_inner()},source_app:Some("SyntheticFixture".into()),source_title:None})?;
+    }
     let settings = Settings::load(&profile)?;
     let mut startup_status = None;
     if fresh && !smoke && !args.iter().any(|a| a == "--no-import") {
@@ -737,6 +802,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .renderer_name(arg("--renderer").unwrap_or_else(|| "software".into()))
         .select()?;
     let ui = NativeWindow::new()?;
+    if args.iter().any(|s|s=="--background"){ui.set_window_active(false);}
     let themes: Vec<serde_json::Value> = serde_json::from_str(include_str!("../ui/themes.json"))?;
     ui.set_theme_names(ModelRc::new(VecModel::from(
         themes
@@ -799,6 +865,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    let (thumb_tx,thumb_rx)=mpsc::sync_channel::<ThumbJob>(8);
+    let thumb_weak=ui.as_weak();
+    let thumb_worker=std::thread::spawn(move||{
+        for job in thumb_rx{
+            let result=thumbnails::decode_owned(&job.root,&job.path);
+            post(thumb_weak.clone(),move|ui,app|finish_thumbnail(ui,&mut app.borrow_mut(),job.id,job.generation,result));
+        }
+    });
     let app = Rc::new(RefCell::new(App {
         store,
         settings,
@@ -808,6 +882,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         worker,
         data_worker: None,
         capture_gate: capture_gate.clone(),
+        rows_model:Rc::new(VecModel::from(Vec::new())),thumbs:HashMap::new(),thumb_order:thumbnails::CacheOrder::new(48),thumb_pending:HashSet::new(),thumb_failed:HashSet::new(),thumb_generation:0,thumb_tx:Some(thumb_tx),thumb_worker:Some(thumb_worker),
         all: vec![],
         visible: vec![],
         apps: vec![],
@@ -822,6 +897,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         themes,
     }));
     ACTIVE.with(|slot| *slot.borrow_mut() = Some(app.clone()));
+    {
+        let weak=ui.as_weak();let app=app.clone();
+        ui.on_viewport_changed(move||{
+            let weak=weak.clone();let app=app.clone();
+            slint::Timer::single_shot(Duration::ZERO,move||{if let Some(ui)=weak.upgrade(){request_thumbnails(&ui,&mut app.borrow_mut());}});
+        });
+    }
     apply_theme(&ui, &app.borrow());
     reload(&ui, &mut app.borrow_mut(), true);
     if !smoke {
@@ -1227,8 +1309,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ui.show()?;
         platform::configure_window(hwnd(&ui), app.borrow().settings.always_on_top);
     }
+    let ui_check_failed=Rc::new(std::cell::Cell::new(false));
+    if ui_checks {
+        schedule_ui_checks(ui.as_weak(),profile.clone(),ui_check_failed.clone(),std::time::Instant::now());
+    }
     slint::run_event_loop_until_quit()?;
     let mut a = app.borrow_mut();
+    a.thumb_tx.take();
+    if let Some(worker)=a.thumb_worker.take(){let _=worker.join();}
     if let Some(worker) = a.data_worker.take() {
         let _ = worker.join();
     }
@@ -1238,5 +1326,82 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _ = worker.join();
     }
     ACTIVE.with(|slot| slot.borrow_mut().take());
+    if ui_check_failed.get(){return Err("UI pointer acceptance failed".into());}
+    Ok(())
+}
+
+fn schedule_ui_checks(weak:slint::Weak<NativeWindow>,profile:PathBuf,failed:Rc<std::cell::Cell<bool>>,started:std::time::Instant){
+    slint::Timer::single_shot(Duration::from_millis(25),move||{
+        if let Some(ui)=weak.upgrade(){
+            let ready=ui.get_rows().iter().any(|row|row.kind=="image"&&row.has_thumbnail);
+            if !ready && started.elapsed()<Duration::from_secs(5){schedule_ui_checks(weak,profile,failed,started);return;}
+            println!("UI asynchronous thumbnail wait_ms={}",started.elapsed().as_millis());
+            if let Err(e)=run_ui_checks(&ui,&profile){eprintln!("UI CHECK FAIL: {e}");failed.set(true);}
+        }else{failed.set(true);}
+        let _=slint::quit_event_loop();
+    });
+}
+
+fn run_ui_checks(ui:&NativeWindow,profile:&Path)->Result<(),String> {
+    use slint::{Model,platform::{WindowEvent,PointerEventButton}};
+    let click=|x:f32,y:f32|{
+        let started=std::time::Instant::now();
+        let position=slint::LogicalPosition::new(x,y);
+        ui.window().dispatch_event(WindowEvent::PointerMoved{position});
+        ui.window().dispatch_event(WindowEvent::PointerPressed{position,button:PointerEventButton::Left});
+        ui.window().dispatch_event(WindowEvent::PointerReleased{position,button:PointerEventButton::Left});
+        println!("UI pointer ({x},{y}) dispatch_us={}",started.elapsed().as_micros());
+    };
+    if !ui.get_rows().iter().any(|row|row.kind=="image"&&row.has_thumbnail&&!row.thumbnail.size().is_empty()){return Err("Visible image thumbnail was not delivered by the worker".into());}
+    println!("UI PASS image thumbnail delivered asynchronously");
+    let snapshot=ui.window().take_snapshot().map_err(|e|e.to_string())?;
+    image::save_buffer(profile.join("ui-acceptance.png"),snapshot.as_bytes(),snapshot.width(),snapshot.height(),image::ColorType::Rgba8).map_err(|e|e.to_string())?;
+    click(290.,67.);
+    if ui.get_filter()!=3 || ui.get_rows().row_count()!=1 {return Err(format!("Image tab did not filter on first click: filter={} rows={}",ui.get_filter(),ui.get_rows().row_count()));}
+    println!("UI PASS image filter on first pointer click");
+    click(210.,67.);
+    if ui.get_filter()!=2 || ui.get_rows().row_count()!=1 {return Err("Text tab did not filter on first click".into());}
+    println!("UI PASS text filter on first pointer click");
+    click(130.,67.);
+    if ui.get_filter()!=1 || ui.get_rows().row_count()!=0{return Err("Favorites tab did not filter on first click".into());}
+    click(365.,67.);
+    if ui.get_filter()!=4 || ui.get_rows().row_count()!=0{return Err("Notes tab did not filter on first click".into());}
+    click(55.,67.);
+    if ui.get_filter()!=0 || ui.get_rows().row_count()!=2{return Err("All tab did not restore rows on first click".into());}
+    println!("UI PASS favorites, notes and all filters on first pointer click");
+    click(688.,110.);
+    if ui.get_starred_count()!=1{return Err("Row favorite button did not respond on first click".into());}
+    click(688.,110.);
+    if ui.get_starred_count()!=0{return Err("Row favorite button did not undo on first click".into());}
+    click(726.,110.);
+    if ui.get_modal()!=1{return Err("Row preview did not open on first click".into());}
+    click(708.,52.);
+    if ui.get_modal()!=0{return Err("Preview did not close on first click".into());}
+    println!("UI PASS row favorite and preview on first pointer click");
+    click(580.,538.);
+    if !ui.get_batch_mode(){return Err("Multi-select did not respond on first click".into());}
+    click(580.,538.);
+    if ui.get_batch_mode(){return Err("Multi-select did not exit on first click".into());}
+    click(625.,538.);
+    if ui.get_modal()!=3{return Err("Note editor did not open on first click".into());}
+    click(708.,52.);
+    if ui.get_modal()!=0{return Err("Note editor did not close on first click".into());}
+    println!("UI PASS multi-select and note editor on first pointer click");
+    click(725.,538.);
+    if ui.get_modal()!=2 {return Err("Settings did not open on first click".into());}
+    println!("UI PASS settings on first pointer click");
+    click(708.,52.);
+    if ui.get_modal()!=0 {return Err("Modal close button did not close on first click".into());}
+    println!("UI PASS modal close on first pointer click");
+    click(675.,538.);
+    if !ui.get_paused(){return Err("Pause did not respond on first click".into());}
+    click(675.,538.);
+    if ui.get_paused(){return Err("Resume did not respond on first click".into());}
+    println!("UI PASS pause and resume on first pointer click");
+    if ui.global::<Theme>().get_keyboard_navigation(){return Err("Pointer activation left a keyboard focus highlight".into());}
+    println!("UI PASS mouse actions leave no keyboard focus highlight");
+    click(736.,24.);
+    if ui.get_window_active(){return Err("Top close button did not hide on first click".into());}
+    println!("UI PASS top close on first pointer click");
     Ok(())
 }

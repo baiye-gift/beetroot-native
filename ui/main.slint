@@ -11,8 +11,9 @@ export global Theme {
     in-out property <color> border: #2A2224;
     in-out property <color> star: #D4A04A;
     in-out property <bool> blocked: false;
+    in-out property <bool> keyboard-navigation: false;
 }
-export struct ClipRow { key: string, content: string, note: string, kind: string, source: string, starred: bool, checked: bool }
+export struct ClipRow { key: string, content: string, note: string, kind: string, source: string, starred: bool, checked: bool, thumbnail: image, has-thumbnail: bool }
 component Action inherits Rectangle {
     in property <string> label;
     in property <image> icon;
@@ -27,7 +28,7 @@ component Action inherits Rectangle {
         x: 0px; y: (parent.height - self.height) / 2; width: parent.width; height: 28px;
         border-radius: 14px;
         background: root.selected ? Theme.accent : touch.has-hover && root.enabled ? Theme.hover : transparent;
-        border-width: focus.has-focus ? 1px : 0px; border-color: Theme.accent;
+        border-width: focus.has-focus && Theme.keyboard-navigation ? 1px : 0px; border-color: Theme.foreground;
     }
     if root.label != "": Text {
         x: 0px; y: 0px; width: parent.width; height: parent.height; text: root.label;
@@ -39,10 +40,13 @@ component Action inherits Rectangle {
         x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
         opacity: root.enabled ? 1 : 0.5;
     }
-    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.activated(); } }
     focus := FocusScope {
         enabled: root.enabled;
-        key-pressed(e) => { if e.text == Key.Return || e.text == " " { root.activated(); return accept; } return reject; }
+        touch := TouchArea {
+            enabled: root.enabled; mouse-cursor: pointer;
+            clicked => { Theme.keyboard-navigation = false; root.activated(); }
+        }
+        key-pressed(e) => { Theme.keyboard-navigation = true; if e.text == Key.Return || e.text == " " { root.activated(); return accept; } return reject; }
     }
 }
 component Label inherits Text { color: Theme.muted; vertical-alignment: center; }
@@ -120,6 +124,11 @@ export component NativeWindow inherits Window {
     callback ocr-request;
     callback tool-apply(int);
     callback tools-request;
+    callback viewport-changed;
+    out property <int> viewport-first: max(0,floor(-list.content-y / 48px));
+    out property <int> viewport-count: max(1,ceil(list.visible-height / 48px)+2);
+    changed viewport-first => {root.viewport-changed();}
+    changed viewport-count => {root.viewport-changed();}
 
     public function reset-list() { list.content-y = 0px; }
     public function prepare-hide() { park.focus(); }
@@ -145,6 +154,7 @@ export component NativeWindow inherits Window {
         enabled: root.modal == 0 && root.window-active;
         forward-focus: search;
         key-pressed(e) => {
+            Theme.keyboard-navigation = true;
             if e.text == Key.Escape { root.hide-app(); return accept; }
             if e.text == Key.DownArrow && root.rows.length > 0 { root.select-row(min(root.selected-index+1,root.rows.length - 1)); return accept; }
             if e.text == Key.UpArrow && root.rows.length > 0 { root.select-row(max(root.selected-index - 1,0)); return accept; }
@@ -212,12 +222,17 @@ export component NativeWindow inherits Window {
                         HorizontalLayout {
                             padding-left:20px;padding-right:20px;spacing:10px;
                             if root.batch-mode: CheckBox {checked:row.checked;enabled:!Theme.blocked;toggled=>{root.toggle-checked(index);}}
+                            if row.kind=="image": Rectangle {
+                                width:60px;height:48px;
+                                Image {source:row.thumbnail;visible:row.has-thumbnail;image-fit:contain;x:2px;y:4px;width:56px;height:40px;accessible-label:"图片缩略图";}
+                                Image {source:@image-url("icons/image.svg");visible:!row.has-thumbnail;x:20px;y:16px;width:20px;height:16px;}
+                            }
                             VerticalLayout {
                                 alignment:center;spacing:3px;
                                 Text {text:row.content;color:Theme.foreground;overflow:elide;wrap:no-wrap;}
                                 if row.note!="":Text {text:row.note;color:Theme.muted;font-size:11px;overflow:elide;wrap:no-wrap;}
                             }
-                            Rectangle {width:18px;Image {source:row.kind=="image"?@image-url("icons/image.svg"):@image-url("icons/note.svg");visible:row.kind=="image"||row.note!="";width:14px;height:14px;x:2px;y:(parent.height - self.height)/2;}}
+                            Rectangle {width:18px;Image {source:@image-url("icons/note.svg");visible:row.note!="";width:14px;height:14px;x:2px;y:(parent.height - self.height)/2;}}
                             Text {width:54px;text:row.source;color:Theme.muted;font-size:11px;overflow:elide;vertical-alignment:center;}
                             Action {width:28px;icon:row.starred?@image-url("icons/star-filled.svg"):@image-url("icons/star.svg");hint:row.starred?"取消收藏":"收藏";activated=>{root.star-row(index);}}
                             Action {width:28px;icon:@image-url("icons/expand.svg");hint:"完整预览 / Ctrl+P";activated=>{root.preview-row(index);}}
@@ -236,6 +251,7 @@ export component NativeWindow inherits Window {
                     Text {text:root.status;color:Theme.muted;font-size:11px;overflow:elide;vertical-alignment:center;horizontal-alignment:right;}
                     Action {width:42px;height:44px;label:root.batch-mode?"完成":"多选";activated=>{root.batch-changed(!root.batch-mode);}}
                     if !root.batch-mode: Action {width:42px;height:44px;label:"备注";activated=>{root.note-request();}}
+                    if root.batch-mode: Rectangle {width:42px;height:44px;}
                     Action {width:42px;height:44px;label:root.paused?"继续":"暂停";selected:root.paused;activated=>{root.pause-toggle();}}
                     Action {width:42px;height:44px;label:"设置";activated=>{root.settings-request();}}
                 }
@@ -244,7 +260,7 @@ export component NativeWindow inherits Window {
     }
     modal-keys := FocusScope {
         visible:root.modal!=0;enabled:root.modal!=0&&root.window-active;
-        key-pressed(e)=>{if e.text==Key.Escape {root.close-modal();return accept;}return reject;}
+        key-pressed(e)=>{Theme.keyboard-navigation = true;if e.text==Key.Escape {root.close-modal();return accept;}return reject;}
         Rectangle {
             background:#00000099;
             TouchArea {clicked=>{root.close-modal();}}
@@ -303,7 +319,7 @@ export component NativeWindow inherits Window {
                     }
                     if root.modal==5: VerticalLayout {
                         spacing:12px;
-                        Text {text:"Beetroot Native 0.2.0";color:Theme.foreground;font-size:20px;}
+                        Text {text:"Beetroot Native 0.2.1";color:Theme.foreground;font-size:20px;}
                         Text {text:"本地剪贴板历史 · Rust 原生界面\n文本与图片、收藏备注、快捷键和托盘\n不含 AI、云同步或 WebView。";color:Theme.muted;wrap:word-wrap;}
                         AboutSlint {}
                         Button {text:"退出程序";clicked=>{root.quit-app();}}

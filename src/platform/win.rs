@@ -511,7 +511,10 @@ unsafe extern "system" fn procedure(
             }
             (state.callback)(Event::Toggle { target });
         }
-        OPEN => (state.callback)(Event::Open),
+        OPEN => {
+            if std::env::args().any(|a|a=="--diagnostics"){eprintln!("native diagnostic: host received Open");}
+            (state.callback)(Event::Open)
+        },
         WAKE => {
             while let Ok(command) = state.commands.try_recv() {
                 match command {

@@ -437,7 +437,7 @@ impl Drop for OwnedApp {
     }
 }
 unsafe fn start_owned_app(exe: &std::path::Path, profile: &std::path::Path) -> Result<OwnedApp,String> {
-    let child = std::process::Command::new(exe).args(["--background", "--no-import", "--profile"]).arg(profile).arg("--snapshot").arg(profile.join("runtime-window.png")).spawn().map_err(error)?;
+    let child = std::process::Command::new(exe).args(["--diagnostics","--background", "--no-import", "--profile"]).arg(profile).arg("--snapshot").arg(profile.join("runtime-window.png")).spawn().map_err(error)?;
     let mut app = OwnedApp {child,host:0};
     let start = Instant::now();
     loop {
@@ -498,8 +498,25 @@ unsafe fn run_app_acceptance(exe: &std::path::Path, target: &mut OwnedTarget, so
         if start.elapsed()>Duration::from_secs(5){return Err("Real app Enter did not paste into owned target".into());}
         thread::sleep(Duration::from_millis(30));
     }
-    if IsWindowVisible(app_window).as_bool(){return Err("Real app did not hide after successful paste".into());}
+    // The owned target may consume SendInput before the app UI thread resumes.
+    // Observe the eventual hide rather than racing those two independent threads.
+    let hidden_started=Instant::now();
+    while IsWindowVisible(app_window).as_bool(){
+        if hidden_started.elapsed()>Duration::from_secs(3){return Err("Real app did not hide after successful paste".into());}
+        thread::sleep(Duration::from_millis(10));
+    }
     eprintln!("PASS real Slint hotkey, Enter, foreground restore and paste reached only the owned edit target");checks.push("real Slint hotkey, Enter, foreground restore and paste reached only the owned edit target".into());
+    for cycle in 0..2 {
+        let mut owner=0;GetWindowThreadProcessId(hwnd(app.host),Some(&mut owner));
+        if owner!=app.child.id(){return Err("Owned application host changed before reopen".into());}
+        PostMessageW(hwnd(app.host),OPEN,WPARAM(0),LPARAM(0)).map_err(error)?;
+        let started=Instant::now();
+        while !IsWindowVisible(app_window).as_bool(){if started.elapsed()>Duration::from_secs(3){return Err(format!("Application did not reopen after hide cycle {cycle}"));}thread::sleep(Duration::from_millis(20));}
+        PostMessageW(app_window,WM_CLOSE,WPARAM(0),LPARAM(0)).map_err(error)?;
+        let started=Instant::now();
+        while IsWindowVisible(app_window).as_bool(){if started.elapsed()>Duration::from_secs(3){return Err("Native close did not hide the application".into());}thread::sleep(Duration::from_millis(20));}
+    }
+    checks.push("native tray Open and close-to-tray repeated twice after paste".into());
     drop(app);
     let reopened=start_owned_app(exe,&profile)?;
     let rows=Store::open(&profile).map_err(error)?.all().map_err(error)?;
