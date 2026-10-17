@@ -50,5 +50,6 @@
 - [x] Replace the long settings form with General / Appearance / Data / About categories and grouped cards; keep controls and explicit Save.
 - [x] Apply native round corners, test resize; only use system backdrop if compatible with the current renderer.
 - [x] Update pointer acceptance for real controls and inspect rendered main, note, settings categories and small-window views in both themes.
-- [ ] Run full unit/UI/runtime checks, build/install 0.2.3, preserve data/preferences/rollback, and verify the desktop entry.
+- [x] Run full unit/UI/runtime checks, build/install 0.2.3, preserve data/preferences/rollback, and verify the desktop entry.
+
 
