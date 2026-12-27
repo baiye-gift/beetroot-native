@@ -10,13 +10,24 @@ export global Theme {
     in-out property <color> accent: #D94E82;
     in-out property <color> border: #2A2224;
     in-out property <color> star: #D4A04A;
+    in-out property <string> wash;
     in-out property <bool> blocked: false;
     in-out property <bool> keyboard-navigation: false;
+}
+component ThemeWash inherits Image {
+    in property <string> palette-id;
+    source: palette-id == "petal" ? @image-url("washes/petal.png")
+        : palette-id == "berry-mint" ? @image-url("washes/berry-mint.png")
+        : palette-id == "peach-lemon" ? @image-url("washes/peach-lemon.png")
+        : palette-id == "mint-sky" ? @image-url("washes/mint-sky.png")
+        : @image-url("washes/lilac-rose.png");
+    image-fit: fill;
 }
 export struct ClipRow { key: string, content: string, note: string, kind: string, source: string, starred: bool, checked: bool, thumbnail: image, has-thumbnail: bool }
 component Action inherits Rectangle {
     in property <string> label;
     in property <image> icon;
+    in property <color> icon-tint: Theme.wash == "" ? transparent : Theme.muted;
     in property <string> hint: label;
     in property <bool> selected;
     in property <bool> navigation;
@@ -33,11 +44,12 @@ component Action inherits Rectangle {
     }
     if root.label != "": Text {
         x: root.navigation?14px:0px; y: 0px; width: parent.width - (root.navigation?28px:0px); height: parent.height; text: root.label;
-        color: root.selected ? (root.navigation?Theme.accent:Theme.background) : Theme.muted;
+         color: root.selected ? (root.navigation?Theme.accent:Theme.background) : Theme.muted;
         horizontal-alignment: root.navigation?left:center; vertical-alignment: center; font-size: 12px;
     }
     if root.label == "": Image {
         source: root.icon; width: 15px; height: 15px;
+        colorize: root.icon-tint;
         x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
         opacity: root.enabled ? 1 : 0.5;
     }
@@ -89,7 +101,7 @@ component HotkeyInput inherits Rectangle {
     }
 }
 export component NativeWindow inherits Window {
-    title: "Beetroot Native";
+    title: "花笺 PetalClip";
     icon: @image-url("icons/app.png");
     preferred-width: 760px; preferred-height: 560px; min-width: 640px; min-height: 360px;
     no-frame: true; background: Theme.background;
@@ -132,7 +144,10 @@ export component NativeWindow inherits Window {
     in-out property <int> setting-font: 13;
     in-out property <int> setting-theme;
     in property <[string]> theme-names;
+    in property <[string]> theme-washes;
+    in property <string> app-version;
     in-out property <string> setting-accent;
+    in-out property <string> setting-exclusions;
     in-out property <int> setting-paste;
     in-out property <int> setting-format;
     in-out property <int> setting-search;
@@ -198,6 +213,10 @@ export component NativeWindow inherits Window {
         else if (root.selected-index+1)*48px+list.content-y > list.visible-height { list.content-y = list.visible-height - (root.selected-index+1)*48px; }
     }
     forward-focus: main-keys;
+    if Theme.wash != "": ThemeWash {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        palette-id: Theme.wash;
+    }
     park := FocusScope { width: 0px; height: 0px; }
     main-keys := FocusScope {
         enabled: root.modal == 0 && root.window-active;
@@ -216,11 +235,11 @@ export component NativeWindow inherits Window {
         VerticalLayout {
             spacing: 0px;
             Rectangle {
-                height: 48px; background: Theme.panel;
+                height: 48px; background: Theme.wash == "" ? Theme.panel : transparent;
                 WindowMoveArea { width: 18px; height: parent.height; }
                 HorizontalLayout {
                     padding-left: 20px; padding-right: 10px; spacing: 10px;
-                    Rectangle { width: 16px; Image { source: @image-url("icons/search.svg"); width: 16px; height: 16px; x:0px; y:(parent.height - self.height)/2; } }
+                     Rectangle { width: 16px; Image { source: @image-url("icons/search.svg"); colorize:Theme.wash==""?transparent:Theme.muted; width: 16px; height: 16px; x:0px; y:(parent.height - self.height)/2; } }
                     Rectangle {
                         horizontal-stretch: 1;
                         Text { x:0px;y:0px;width:parent.width;height:parent.height;text:"搜索剪贴板历史…";visible:root.query=="";color:Theme.muted;vertical-alignment:center; }
@@ -239,7 +258,7 @@ export component NativeWindow inherits Window {
                 }
             }
             Rectangle {
-                height:38px;background:Theme.panel;
+                height:38px;background:Theme.wash == "" ? Theme.panel : transparent;
                 HorizontalLayout {
                     padding-left:20px;padding-right:20px;spacing:6px;alignment:start;
                     Action {width:74px;height:38px;label:"全部 ("+root.total-count+")";selected:root.filter==0;activated=>{root.filter-changed(0);}}
@@ -260,14 +279,21 @@ export component NativeWindow inherits Window {
                 list := ListView {
                     visible:root.rows.length>0;
                     for row[index] in root.rows: Rectangle {
-                        height:48px;background:root.selected-index==index?Theme.active:row-touch.has-hover?Theme.hover:Theme.background;
+                        height:48px;
+                        background: root.selected-index == index ? Theme.active
+                            : row-touch.has-hover ? Theme.hover
+                            : Theme.wash == "" ? Theme.background : transparent;
                         accessible-role:list-item;accessible-label:row.content;
                         row-touch:=TouchArea {
                             enabled:!Theme.blocked;
                             clicked=>{root.select-row(index);main-keys.focus();}
                             double-clicked=>{root.activate-row(index,false);}
                         }
-                        if root.selected-index==index: Rectangle {x:0px;y:0px;width:3px;height:parent.height;background:Theme.accent;}
+                        if Theme.wash != "": Rectangle {
+                            x: 0px; y: parent.height - 1px; width: parent.width; height: 1px;
+                            background: Theme.border.transparentize(0.48);
+                        }
+                        if root.selected-index==index: Rectangle {x:0px;y:0px;width:Theme.wash==""?3px:4px;height:parent.height;background:Theme.accent;}
                         HorizontalLayout {
                             padding-left:20px;padding-right:20px;spacing:10px;
                             if root.batch-mode: CheckBox {checked:row.checked;enabled:!Theme.blocked;toggled=>{root.toggle-checked(index);}}
@@ -278,19 +304,29 @@ export component NativeWindow inherits Window {
                             }
                             VerticalLayout {
                                 alignment:center;spacing:3px;
-                                Text {text:row.content;color:Theme.foreground;overflow:elide;wrap:no-wrap;}
+                                Text {
+                                    text: row.content; color: Theme.foreground;
+                                    font-weight: Theme.wash != "" && root.selected-index == index ? 600 : 400;
+                                    overflow: elide; wrap: no-wrap;
+                                }
                                 if row.note!="":Text {text:row.note;color:Theme.muted;font-size:11px;overflow:elide;wrap:no-wrap;}
                             }
                             Rectangle {width:18px;Image {source:@image-url("icons/note.svg");visible:row.note!="";width:14px;height:14px;x:2px;y:(parent.height - self.height)/2;}}
                             Text {width:54px;text:row.source;color:Theme.muted;font-size:11px;overflow:elide;vertical-alignment:center;}
-                            Action {width:28px;icon:row.starred?@image-url("icons/star-filled.svg"):@image-url("icons/star.svg");hint:row.starred?"取消收藏":"收藏";activated=>{root.star-row(index);}}
+                             Action {
+                                 width: 28px;
+                                 icon: row.starred ? (Theme.wash == "" ? @image-url("icons/star-filled.svg") : @image-url("icons/star-wash.svg")) : @image-url("icons/star.svg");
+                                 icon-tint: row.starred || Theme.wash == "" ? transparent : Theme.muted;
+                                 hint: row.starred ? "取消收藏" : "收藏";
+                                 activated => { root.star-row(index); }
+                             }
                             Action {width:28px;icon:@image-url("icons/expand.svg");hint:"完整预览 / Ctrl+P";activated=>{root.preview-row(index);}}
                         }
                     }
                 }
             }
             Rectangle {
-                height:44px;background:Theme.panel;
+                height:44px;background:Theme.wash == "" ? Theme.panel : transparent;
                 HorizontalLayout {
                     padding-left:20px;padding-right:14px;spacing:6px;
                     if !root.batch-mode: Text {text:"↑↓ 选择 · Enter 粘贴 · Esc 隐藏";color:Theme.muted;font-size:11px;vertical-alignment:center;}
@@ -315,11 +351,17 @@ export component NativeWindow inherits Window {
             TouchArea {clicked=>{if !root.data-busy {root.close-modal();}}}
             Rectangle {
                 x:20px;y:20px;width:parent.width - 40px;height:parent.height - 40px;
-                background:Theme.panel;border-radius:16px;border-width:1px;border-color:Theme.border;TouchArea {}
+                background:Theme.panel;border-radius:16px;clip:true;border-width:1px;border-color:Theme.border;TouchArea {}
+                if Theme.wash != "" && root.modal==2: ThemeWash {
+                    width:parent.width;height:parent.height;palette-id:Theme.wash;opacity:0.82;
+                }
                 VerticalLayout {
                     padding:18px;spacing:12px;
                     HorizontalLayout {
-                        Text {text:root.modal==1?root.preview-title:root.modal==2?"设置":root.modal==3?"编辑备注":root.modal==4?"本地文本工具":root.modal==5?"关于 Beetroot Native":"删除记录";color:Theme.foreground;font-size:16px;vertical-alignment:center;overflow:elide;}
+                        if root.modal==2 || root.modal==5: Rectangle {
+                            width:34px; Image {source:@image-url("icons/app.png");width:24px;height:24px;y:(parent.height - self.height)/2;}
+                        }
+                        Text {text:root.modal==1?root.preview-title:root.modal==2?"设置":root.modal==3?"编辑备注":root.modal==4?"本地文本工具":root.modal==5?"关于 花笺 PetalClip":"删除记录";color:Theme.foreground;font-size:16px;vertical-alignment:center;overflow:elide;}
                         Action {width:28px;height:28px;icon:@image-url("icons/close.svg");hint:"关闭";enabled:!root.data-busy;activated=>{root.close-modal();}}
                     }
                     if root.modal==1: VerticalLayout {
@@ -349,8 +391,8 @@ export component NativeWindow inherits Window {
                         ScrollView {
                             VerticalLayout {
                                 spacing:14px;alignment:start;
-                                Text {height:24px;text:root.settings-page==0?"常规设置":root.settings-page==1?"外观设置":root.settings-page==2?"数据与存储":"Beetroot Native";color:Theme.foreground;font-size:18px;font-weight:600;}
-                                Text {text:root.settings-page==0?"调整呼出、粘贴与历史保留方式。":root.settings-page==1?"设置主题、字号与强调色。":root.settings-page==2?"历史、图片和设置都保存在本机。":"Rust 原生界面 · 0.2.3";color:Theme.muted;font-size:11px;wrap:word-wrap;}
+                                Text {height:24px;text:root.settings-page==0?"常规设置":root.settings-page==1?"外观设置":root.settings-page==2?"数据与存储":"花笺 PetalClip";color:Theme.foreground;font-size:18px;font-weight:600;}
+                                Text {text:root.settings-page==0?"调整呼出、粘贴与历史保留方式。":root.settings-page==1?"设置主题、字号与强调色。":root.settings-page==2?"历史、图片和设置都保存在本机。":"Rust 原生界面 · "+root.app-version;color:Theme.muted;font-size:11px;wrap:word-wrap;}
                                 if root.settings-page==0: VerticalLayout {
                                     spacing:14px;
                                     SettingsCard {
@@ -367,6 +409,8 @@ export component NativeWindow inherits Window {
                                         VerticalLayout {padding:14px;spacing:12px;
                                             HorizontalLayout {height:32px;Label {width:100px;text:"保留条数";}SpinBox {value<=>root.setting-history;minimum:1;maximum:100000;}}
                                             HorizontalLayout {height:32px;Label {width:100px;text:"清理天数";}SpinBox {value<=>root.setting-days;minimum:0;maximum:36500;}}
+                                            HorizontalLayout {height:32px;Label {width:100px;text:"排除应用";}LineEdit {text<=>root.setting-exclusions;placeholder-text:"进程名，用逗号分隔，如 notepad.exe";}}
+                                            Label {text:"仅跳过来源匹配的新记录，无法识别来源时仍会记录。";font-size:11px;wrap:word-wrap;}
                                             Text {text:"0 为不自动清理，收藏记录始终保留。";color:Theme.muted;font-size:11px;wrap:word-wrap;}
                                             HorizontalLayout {height:32px;Label {width:100px;text:"搜索方式";}ComboBox {model:["模糊搜索","正则表达式","精确包含"];current-index<=>root.setting-search;}}
                                         }
@@ -376,6 +420,13 @@ export component NativeWindow inherits Window {
                                 if root.settings-page==1: SettingsCard {
                                     VerticalLayout {padding:16px;spacing:16px;
                                         HorizontalLayout {height:32px;Label {width:90px;text:"主题";}ComboBox {model:root.theme-names;current-index<=>root.setting-theme;}}
+                                        if root.theme-washes[root.setting-theme] != "": Rectangle {
+                                            height: 56px; border-radius: 8px; clip: true;
+                                            ThemeWash {
+                                                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                                                palette-id: root.theme-washes[root.setting-theme];
+                                            }
+                                        }
                                         HorizontalLayout {height:32px;Label {width:90px;text:"强调色";}LineEdit {text<=>root.setting-accent;placeholder-text:"沿用主题 / #D94E82";}}
                                         HorizontalLayout {height:32px;Label {width:90px;text:"文字大小";}SpinBox {value<=>root.setting-font;minimum:10;maximum:24;}}
                                         Text {text:"留空沿用主题强调色。更改会在保存后应用。";color:Theme.muted;font-size:11px;wrap:word-wrap;}
@@ -423,7 +474,7 @@ export component NativeWindow inherits Window {
                     }
                     if root.modal==5: VerticalLayout {
                         spacing:12px;
-                        Text {text:"Beetroot Native 0.2.3";color:Theme.foreground;font-size:20px;}
+                        Text {text:"花笺 PetalClip "+root.app-version;color:Theme.foreground;font-size:20px;}
                         Text {text:"本地剪贴板历史 · Rust 原生界面\n文本与图片、收藏备注、快捷键和托盘\n不含 AI、云同步或 WebView。";color:Theme.muted;wrap:word-wrap;}
                         AboutSlint {}
                         Button {text:"退出程序";clicked=>{root.quit-app();}}

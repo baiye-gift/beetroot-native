@@ -429,7 +429,7 @@ unsafe fn add_tray(window: HWND, icon: HICON) -> Result<(), String> {
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.uCallbackMessage = TRAY;
     data.hIcon = icon;
-    for (slot, ch) in data.szTip.iter_mut().zip("Beetroot Native".encode_utf16()) {
+    for (slot, ch) in data.szTip.iter_mut().zip("花笺 PetalClip".encode_utf16()) {
         *slot = ch;
     }
     if !Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
@@ -602,7 +602,7 @@ unsafe fn tray_menu(window: HWND, paused: bool) {
             w!("Pause capture")
         };
         for (id, label) in [
-            (TRAY_OPEN, w!("Open Beetroot")),
+            (TRAY_OPEN, w!("打开花笺")),
             (TRAY_PAUSE, pause),
             (TRAY_SETTINGS, w!("Settings")),
             (TRAY_QUIT, w!("Quit")),
@@ -650,6 +650,16 @@ pub fn round_window(window:isize){
     use windows::Win32::{Graphics::{Dwm::*,Gdi::*},UI::HiDpi::GetDpiForWindow};
     unsafe{
         if !belongs_to_self(window){return;}
+        // A restored native caption consumes part of the frameless Slint client.
+        // Recalculate non-client metrics only when decoration bits reappear.
+        let handle = hwnd(window);
+        let style = GetWindowLongW(handle, GWL_STYLE) as u32;
+        let frame = WS_CAPTION.0 | WS_THICKFRAME.0;
+        if style & frame != 0 {
+            SetWindowLongW(handle, GWL_STYLE, (style & !frame) as i32);
+            let _ = SetWindowPos(handle, HWND::default(), 0, 0, 0, 0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
         let preference=DWMWCP_ROUND;
         let _=DwmSetWindowAttribute(hwnd(window),DWMWA_WINDOW_CORNER_PREFERENCE,(&preference as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),std::mem::size_of_val(&preference) as u32);
         // Frameless software-rendered windows may have no DWM frame to round.

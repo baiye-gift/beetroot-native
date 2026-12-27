@@ -122,7 +122,7 @@ fn show(ui: &NativeWindow, app: &mut App, target: isize) {
     // tray/background show before moving focus out of the hidden parking item.
     let weak=ui.as_weak();
     slint::Timer::single_shot(Duration::from_millis(50),move ||{
-        if let Some(ui)=weak.upgrade(){if ui.get_window_active() && ui.get_modal()==0 {ui.invoke_prepare_show();}}
+        if let Some(ui)=weak.upgrade(){if ui.get_window_active() { platform::round_window(hwnd(&ui)); if ui.get_modal()==0 {ui.invoke_prepare_show();} }}
     });
 }
 fn reload(ui: &NativeWindow, app: &mut App, reset: bool) {
@@ -404,6 +404,7 @@ fn activate(ui: &NativeWindow, app: &mut App, index: i32, copy_only: bool) {
         Err(e) => {
             ui.set_window_active(true);
             let _ = ui.show();
+            platform::round_window(hwnd(ui));
             fail(ui, e);
         }
     }
@@ -438,11 +439,13 @@ fn settings_ui(ui: &NativeWindow, app: &mut App) {
     ui.set_setting_history(app.settings.max_history as i32);
     ui.set_setting_days(app.settings.auto_delete_days as i32);
     ui.set_setting_font(app.settings.font_size as i32);
+    ui.set_setting_exclusions(app.settings.excluded_apps.clone().into());
     ui.set_setting_accent(app.settings.accent_color.clone().into());
     ui.set_setting_theme(
         app.themes
             .iter()
             .position(|t| t["id"].as_str() == Some(&app.settings.theme))
+            .or_else(|| app.themes.iter().position(|t| t["id"] == "beetroot-dark"))
             .unwrap_or(0) as i32,
     );
     ui.set_setting_paste(if app.settings.paste_mode == "copy" {
@@ -481,9 +484,11 @@ fn apply_theme(ui: &NativeWindow, app: &App) {
         .themes
         .iter()
         .find(|t| t["id"].as_str() == Some(&app.settings.theme))
+        .or_else(|| app.themes.iter().find(|t| t["id"] == "beetroot-dark"))
         .unwrap_or(&app.themes[0]);
     let c = &t["colors"];
     let theme = ui.global::<Theme>();
+    theme.set_wash(t["wash"].as_str().unwrap_or_default().into());
     macro_rules! set {
         ($method:ident,$key:literal) => {
             if let Some(color) = c[$key].as_str().and_then(color) {
@@ -517,6 +522,7 @@ fn save_settings(ui: &NativeWindow, app: &mut App) {
     next.max_history = ui.get_setting_history().max(1) as usize;
     next.auto_delete_days = ui.get_setting_days().max(0) as u32;
     next.font_size = ui.get_setting_font() as f32;
+    next.excluded_apps = ui.get_setting_exclusions().trim().into();
     next.accent_color = ui.get_setting_accent().trim().into();
     next.theme = app
         .themes
@@ -766,14 +772,14 @@ fn legacy_path() -> Option<PathBuf> {
 }
 fn main() {
     if let Err(error) = run() {
-        eprintln!("Beetroot Native: {error}");
+        eprintln!("花笺 PetalClip: {error}");
         if !std::env::args().any(|a| a == "--smoke" || a == "--exit-after") {
             unsafe {
-                let message = format!("Beetroot Native 无法启动：\n{error}")
+                let message = format!("花笺 PetalClip 无法启动：\n{error}")
                     .encode_utf16()
                     .chain(Some(0))
                     .collect::<Vec<_>>();
-                let title = "Beetroot Native"
+                let title = "花笺 PetalClip"
                     .encode_utf16()
                     .chain(Some(0))
                     .collect::<Vec<_>>();
@@ -836,8 +842,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .renderer_name(arg("--renderer").unwrap_or_else(|| "software".into()))
         .select()?;
     let ui = NativeWindow::new()?;
+    ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     if args.iter().any(|s|s=="--background"){ui.set_window_active(false);}
     let themes: Vec<serde_json::Value> = serde_json::from_str(include_str!("../ui/themes.json"))?;
+    ui.set_theme_washes(ModelRc::new(VecModel::from(
+        themes
+            .iter()
+            .map(|t| SharedString::from(t["wash"].as_str().unwrap_or_default()))
+            .collect::<Vec<_>>(),
+    )));
     ui.set_theme_names(ModelRc::new(VecModel::from(
         themes
             .iter()
@@ -960,8 +973,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if !smoke {
         let weak = ui.as_weak();
         let hotkey = app.borrow().settings.hotkey.clone();
+        let preferences = app.borrow().worker_settings.clone();
         let host = NativeHost::start(&hotkey, true, move |event| match event {
             Event::Clipboard(c) => {
+                if preferences.lock().unwrap().excludes(c.source_app.as_deref()) { return; }
                 if !capture_gate.load(Ordering::SeqCst) && tx.try_send(Job::Capture(c)).is_err() {
                     post(weak.clone(), |ui, _| {
                         fail(ui, "记录保存队列已满，请稍后再试")
@@ -1396,6 +1411,26 @@ fn schedule_ui_checks(weak:slint::Weak<NativeWindow>,profile:PathBuf,failed:Rc<s
 
 fn run_ui_checks(ui:&NativeWindow,profile:&Path)->Result<(),String> {
     use slint::{Model,platform::{WindowEvent,PointerEventButton}};
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::{Foundation::{HWND, RECT}, UI::WindowsAndMessaging::*};
+        let handle = HWND(hwnd(ui) as _);
+        let style = GetWindowLongW(handle, GWL_STYLE);
+        SetWindowLongW(handle, GWL_STYLE, style | WS_CAPTION.0 as i32);
+        if GetWindowLongW(handle, GWL_STYLE) as u32 & WS_CAPTION.0 == 0 {
+            return Err("Failed to simulate restored caption".into());
+        }
+        platform::round_window(hwnd(ui));
+        let mut client = RECT::default();
+        let mut outer = RECT::default();
+        GetClientRect(handle, &mut client).map_err(|e|e.to_string())?;
+        GetWindowRect(handle, &mut outer).map_err(|e|e.to_string())?;
+        if client.right != outer.right - outer.left || client.bottom != outer.bottom - outer.top
+            || GetWindowLongW(handle, GWL_STYLE) as u32 & WS_CAPTION.0 != 0 {
+            return Err("Unexpected non-client border after restore".into());
+        }
+        println!("UI PASS restored Windows caption removed and client area matches frame");
+    }
     let click=|x:f32,y:f32|{
         let started=std::time::Instant::now();
         let position=slint::LogicalPosition::new(x,y);
@@ -1513,6 +1548,28 @@ fn run_ui_checks(ui:&NativeWindow,profile:&Path)->Result<(),String> {
     println!("UI PASS pause and resume on first pointer click");
     if ui.global::<Theme>().get_keyboard_navigation(){return Err("Pointer activation left a keyboard focus highlight".into());}
     println!("UI PASS mouse actions leave no keyboard focus highlight");
+    let themes: Vec<serde_json::Value> = serde_json::from_str(include_str!("../ui/themes.json")).map_err(|e| e.to_string())?;
+    let washes = themes.iter().enumerate().filter(|(_, theme)| theme["wash"].is_string());
+    if washes.clone().count() != 5 {
+        return Err("Expected five wash themes".into());
+    }
+    let original = Settings::load(profile).map_err(|e| e.to_string())?.theme;
+    for (index, theme) in washes
+        .chain(themes.iter().enumerate().filter(|(_, theme)| theme["id"].as_str() == Some(original.as_str())))
+    {
+        click(725., 538.);
+        click(90., 150.);
+        ui.set_setting_theme(index as i32);
+        click(668., 504.);
+        let saved = Settings::load(profile).map_err(|e| e.to_string())?;
+        if ui.get_modal() != 0
+            || Some(saved.theme.as_str()) != theme["id"].as_str()
+            || ui.global::<Theme>().get_wash().as_str() != theme["wash"].as_str().unwrap_or_default()
+        {
+            return Err(format!("Theme was not applied and persisted: {}", theme["id"]));
+        }
+    }
+    println!("UI PASS all five wash themes and original theme apply and persist");
     click(736.,24.);
     if ui.get_window_active(){return Err("Top close button did not hide on first click".into());}
     println!("UI PASS top close on first pointer click");

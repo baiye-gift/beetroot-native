@@ -1,5 +1,85 @@
 [
   {
+    "id": "wash-petal",
+    "name": "花笺 · 马卡龙",
+    "wash": "petal",
+    "colors": {
+      "--bg-app": "#FFFAFE",
+      "--bg-panel": "#F9F3FF",
+      "--bg-hover": "#F1E8FA",
+      "--bg-active": "#FFD6E8",
+      "--text-primary": "#291735",
+      "--text-muted": "#5F4568",
+      "--accent-main": "#AF2869",
+      "--border-base": "#E4CFE2",
+      "--state-star": "#AC7012"
+    }
+  },
+  {
+    "id": "wash-berry-mint",
+    "name": "莓粉薄荷 · 晕染",
+    "wash": "berry-mint",
+    "colors": {
+      "--bg-app": "#FAF6FF",
+      "--bg-panel": "#F9F3FF",
+      "--bg-hover": "#F1E8FA",
+      "--bg-active": "#F7BAD3",
+      "--text-primary": "#291735",
+      "--text-muted": "#5F4568",
+      "--accent-main": "#A61955",
+      "--border-base": "#E6CFE5",
+      "--state-star": "#AC7012"
+    }
+  },
+  {
+    "id": "wash-peach-lemon",
+    "name": "桃柠苏打 · 晕染",
+    "wash": "peach-lemon",
+    "colors": {
+      "--bg-app": "#FFFAF3",
+      "--bg-panel": "#FFF7ED",
+      "--bg-hover": "#FFEEE1",
+      "--bg-active": "#FFD0AF",
+      "--text-primary": "#36211E",
+      "--text-muted": "#68473C",
+      "--accent-main": "#9D3B1C",
+      "--border-base": "#ECD4CA",
+      "--state-star": "#926309"
+    }
+  },
+  {
+    "id": "wash-mint-sky",
+    "name": "薄荷晴空 · 晕染",
+    "wash": "mint-sky",
+    "colors": {
+      "--bg-app": "#F4FCFC",
+      "--bg-panel": "#F0F9FA",
+      "--bg-hover": "#E0F3F5",
+      "--bg-active": "#ABE6DA",
+      "--text-primary": "#102E37",
+      "--text-muted": "#355961",
+      "--accent-main": "#00594E",
+      "--border-base": "#C7DFE5",
+      "--state-star": "#91650A"
+    }
+  },
+  {
+    "id": "wash-lilac-rose",
+    "name": "紫藤蜜桃 · 晕染",
+    "wash": "lilac-rose",
+    "colors": {
+      "--bg-app": "#FBF5FF",
+      "--bg-panel": "#FAF1FD",
+      "--bg-hover": "#F0E2FA",
+      "--bg-active": "#EFBAE0",
+      "--text-primary": "#301C3B",
+      "--text-muted": "#61456C",
+      "--accent-main": "#81246E",
+      "--border-base": "#DFC9E6",
+      "--state-star": "#946211"
+    }
+  },
+  {
     "id": "beetroot-dark",
     "name": "Beetroot Dark",
     "colors": {

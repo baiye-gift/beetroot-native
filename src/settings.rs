@@ -15,6 +15,7 @@ pub struct Settings {
     pub autostart: bool,
     pub search_mode: String,
     pub accent_color: String,
+    pub excluded_apps: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -24,16 +25,23 @@ impl Default for Settings {
             auto_delete_days: 0,
             paste_mode: "auto".into(),
             paste_format: "plain".into(),
-            theme: "beetroot-dark".into(),
+            theme: "wash-petal".into(),
             font_size: 13.0,
             always_on_top: true,
             autostart: false,
             search_mode: "fuzzy".into(),
             accent_color: String::new(),
+            excluded_apps: String::new(),
         }
     }
 }
 impl Settings {
+    pub fn excludes(&self, source: Option<&str>) -> bool {
+        let Some(name) = source else { return false };
+        self.excluded_apps.split([',', '，', ';', '；']).map(str::trim)
+            .any(|entry| !entry.is_empty() && entry.eq_ignore_ascii_case(name))
+    }
+
     pub fn load(root: &Path) -> Result<Self> {
         let path = root.join("settings.json");
         if !path.exists() {
@@ -164,4 +172,15 @@ mod tests {
         std::fs::write(d.path().join("settings.json"), "{broken").unwrap();
         assert!(Settings::load(d.path()).is_err());
     }
+}
+
+#[test]
+fn exclusions_are_exact_and_backward_compatible() {
+    let mut settings: Settings = serde_json::from_str("{}").unwrap();
+    assert!(!settings.excludes(Some("editor.exe")));
+    settings.excluded_apps = " Editor.exe，工具.exe; other.exe ".into();
+    assert!(settings.excludes(Some("EDITOR.EXE")));
+    assert!(settings.excludes(Some("工具.exe")));
+    assert!(!settings.excludes(Some("myeditor.exe")));
+    assert!(!settings.excludes(None));
 }
