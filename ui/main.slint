@@ -23,6 +23,15 @@ component ThemeWash inherits Image {
         : @image-url("washes/lilac-rose.png");
     image-fit: fill;
 }
+component SettingsWash inherits Image {
+    in property <string> palette-id;
+    source: palette-id == "petal" ? @image-url("washes/petal-panel.png")
+        : palette-id == "berry-mint" ? @image-url("washes/berry-mint-panel.png")
+        : palette-id == "peach-lemon" ? @image-url("washes/peach-lemon-panel.png")
+        : palette-id == "mint-sky" ? @image-url("washes/mint-sky-panel.png")
+        : @image-url("washes/lilac-rose-panel.png");
+    image-fit: fill;
+}
 export struct ClipRow { key: string, content: string, note: string, kind: string, source: string, starred: bool, checked: bool, thumbnail: image, has-thumbnail: bool }
 component Action inherits Rectangle {
     in property <string> label;
@@ -219,6 +228,7 @@ export component NativeWindow inherits Window {
     }
     park := FocusScope { width: 0px; height: 0px; }
     main-keys := FocusScope {
+        visible: root.modal != 2;
         enabled: root.modal == 0 && root.window-active;
         forward-focus: search;
         key-pressed(e) => {
@@ -351,9 +361,11 @@ export component NativeWindow inherits Window {
             TouchArea {clicked=>{if !root.data-busy {root.close-modal();}}}
             Rectangle {
                 x:20px;y:20px;width:parent.width - 40px;height:parent.height - 40px;
-                background:Theme.panel;border-radius:16px;clip:true;border-width:1px;border-color:Theme.border;TouchArea {}
-                if Theme.wash != "" && root.modal==2: ThemeWash {
-                    width:parent.width;height:parent.height;palette-id:Theme.wash;opacity:0.82;
+                property <bool> washed: Theme.wash != "" && root.modal==2;
+                background:washed ? transparent : Theme.panel;
+                border-radius:16px;border-width:washed ? 0px : 1px;border-color:Theme.border;TouchArea {}
+                if washed: SettingsWash {
+                    width:parent.width;height:parent.height;palette-id:Theme.wash;
                 }
                 VerticalLayout {
                     padding:18px;spacing:12px;

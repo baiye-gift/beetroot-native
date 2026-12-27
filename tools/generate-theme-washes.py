@@ -3,7 +3,7 @@
 from math import exp
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 
 WASHES = {
@@ -48,4 +48,12 @@ if __name__ == "__main__":
     output = Path(__file__).resolve().parents[1] / "ui" / "washes"
     output.mkdir(exist_ok=True)
     for name, colors in WASHES.items():
-        render(colors).save(output / f"{name}.png", optimize=True)
+        wash = render(colors)
+        wash.save(output / f"{name}.png", optimize=True)
+        # Slint software rendering clips child images to rectangular bounds.
+        # Bake antialiased corners into the settings surface itself.
+        panel = wash.resize((720, 520), Image.Resampling.BILINEAR)
+        mask = Image.new("L", (2880, 2080))
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, 2879, 2079), radius=64, fill=255)
+        panel.putalpha(mask.resize(panel.size, Image.Resampling.BOX))
+        panel.save(output / f"{name}-panel.png", optimize=True)

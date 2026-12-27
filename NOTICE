@@ -9,7 +9,7 @@ Third-party components retain their respective copyright and license notices.
 See THIRD_PARTY_LICENSES.txt, dependency-notices.json and the accompanying
 component license files in the binary distribution.
 
-PetalClip (formerly Beetroot Native) 0.3.0
+PetalClip (formerly Beetroot Native) 0.3.1
 Modifications by Baiye (白楪), 2026. Independent Windows implementation.
 Changes include Rust/Slint UI, Windows integration, local storage,
 application exclusions, pastel themes and original flower logo.

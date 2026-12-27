@@ -646,6 +646,35 @@ pub fn configure_window(window: isize, always_on_top: bool) {
     }
     round_window(window);
 }
+const FRAME_BITS: u32 = WS_CAPTION.0 | WS_THICKFRAME.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0;
+const FRAME_SUBCLASS: usize = 1;
+
+// Capture overlays can trigger a non-client repaint without a resize or a
+// style change. Only the Slint window is frameless, never its native dialogs.
+unsafe extern "system" fn frameless_proc(
+    window: HWND, message: u32, wp: WPARAM, lp: LPARAM, id: usize, _: usize,
+) -> LRESULT {
+    match message {
+        WM_STYLECHANGING if wp.0 as i32 == GWL_STYLE.0 && lp.0 != 0 => {
+            let result = DefSubclassProc(window, message, wp, lp);
+            (*(lp.0 as *mut STYLESTRUCT)).styleNew &= !FRAME_BITS;
+            return result;
+        }
+        WM_NCCALCSIZE | WM_NCPAINT => return LRESULT(0),
+        // winit tracks focus here. Forward the event with the Win32
+        // no-repaint sentinel so activation still reaches text inputs.
+        WM_NCACTIVATE => return DefSubclassProc(window, message, wp, LPARAM(-1)),
+        WM_PRINT => {
+            return DefSubclassProc(window, message, wp, LPARAM(lp.0 & !(PRF_NONCLIENT as isize)));
+        }
+        WM_NCDESTROY => {
+            let _ = RemoveWindowSubclass(window, Some(frameless_proc), id);
+        }
+        _ => {}
+    }
+    DefSubclassProc(window, message, wp, lp)
+}
+
 pub fn round_window(window:isize){
     use windows::Win32::{Graphics::{Dwm::*,Gdi::*},UI::HiDpi::GetDpiForWindow};
     unsafe{
@@ -654,7 +683,9 @@ pub fn round_window(window:isize){
         // Recalculate non-client metrics only when decoration bits reappear.
         let handle = hwnd(window);
         let style = GetWindowLongW(handle, GWL_STYLE) as u32;
-        let frame = WS_CAPTION.0 | WS_THICKFRAME.0;
+        // Same callback and ID update the existing registration on repeated shows.
+        let _ = SetWindowSubclass(handle, Some(frameless_proc), FRAME_SUBCLASS, 0);
+        let frame = FRAME_BITS;
         if style & frame != 0 {
             SetWindowLongW(handle, GWL_STYLE, (style & !frame) as i32);
             let _ = SetWindowPos(handle, HWND::default(), 0, 0, 0, 0,

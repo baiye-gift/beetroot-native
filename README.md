@@ -8,6 +8,11 @@ Windows x64 本地剪贴板管理器，由白楪维护。按快捷键搜索复�
 
 本项目基于 Max Nardit 的 [Beetroot（mnardit/beetroot-releases）](https://github.com/mnardit/beetroot-releases)，参考版本为 [1.6.7](https://github.com/mnardit/beetroot-releases/tree/87983ce)。花笺是独立维护的非官方原生改版，沿用部分搜索逻辑、主题和操作图标，重新实现了 Windows 集成、存储和界面。原项目及本仓库代码采用 [Apache License 2.0](LICENSE)，署名见 [NOTICE](NOTICE)。Slint 按[其桌面许可](SLINT-LICENSE.md)使用。
 
+## 0.3.1 窗口修复
+
+- 五种渐变主题的设置面板使用带圆角的背景，去除四角残留的半透明直角。
+- 主窗口切换焦点或收到截图重绘请求时保持无边框，保留搜索框和设置输入控件的焦点事件。
+
 ## 0.3.0 有哪些变化
 
 - 新增原创花瓣星芒图标，默认主题为「花笺 · 马卡龙」。渐变延伸到设置页，长文本保留浅色底。

@@ -1374,7 +1374,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ui.invoke_prepare_hide();
     } else {
         ui.show()?;
-        platform::configure_window(hwnd(&ui), app.borrow().settings.always_on_top);
+        let topmost = app.borrow().settings.always_on_top;
+        platform::configure_window(hwnd(&ui), topmost);
+        // Applying an explicit startup size may recreate the native handle
+        // when winit processes its initial events. Attach to the final HWND.
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(50), move || {
+            if let Some(ui) = weak.upgrade() {
+                if ui.get_window_active() {
+                    platform::configure_window(hwnd(&ui), topmost);
+                }
+            }
+        });
     }
     let ui_check_failed=Rc::new(std::cell::Cell::new(false));
     if ui_checks {
@@ -1413,14 +1424,18 @@ fn run_ui_checks(ui:&NativeWindow,profile:&Path)->Result<(),String> {
     use slint::{Model,platform::{WindowEvent,PointerEventButton}};
     #[cfg(windows)]
     unsafe {
-        use windows::Win32::{Foundation::{HWND, RECT}, UI::WindowsAndMessaging::*};
+        use windows::Win32::{Foundation::{HWND, RECT, LPARAM, WPARAM}, UI::WindowsAndMessaging::*};
         let handle = HWND(hwnd(ui) as _);
         let style = GetWindowLongW(handle, GWL_STYLE);
-        SetWindowLongW(handle, GWL_STYLE, style | WS_CAPTION.0 as i32);
-        if GetWindowLongW(handle, GWL_STYLE) as u32 & WS_CAPTION.0 == 0 {
-            return Err("Failed to simulate restored caption".into());
+        let decorations = WS_CAPTION.0 | WS_THICKFRAME.0 | WS_MAXIMIZEBOX.0 | WS_MINIMIZEBOX.0;
+        SetWindowLongW(handle, GWL_STYLE, style | decorations as i32);
+        for active in [0, 1, 0, 1] {
+            SendMessageW(handle, WM_NCACTIVATE, WPARAM(active), LPARAM(0));
+            SendMessageW(handle, WM_NCPAINT, WPARAM(1), LPARAM(0));
         }
-        platform::round_window(hwnd(ui));
+        if GetWindowLongW(handle, GWL_STYLE) as u32 & decorations != 0 {
+            return Err("Native decorations returned without a resize".into());
+        }
         let mut client = RECT::default();
         let mut outer = RECT::default();
         GetClientRect(handle, &mut client).map_err(|e|e.to_string())?;
@@ -1429,7 +1444,7 @@ fn run_ui_checks(ui:&NativeWindow,profile:&Path)->Result<(),String> {
             || GetWindowLongW(handle, GWL_STYLE) as u32 & WS_CAPTION.0 != 0 {
             return Err("Unexpected non-client border after restore".into());
         }
-        println!("UI PASS restored Windows caption removed and client area matches frame");
+        println!("UI PASS caption blocked during activation and repaint without resize");
     }
     let click=|x:f32,y:f32|{
         let started=std::time::Instant::now();
